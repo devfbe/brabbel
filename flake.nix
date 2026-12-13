@@ -41,6 +41,7 @@
             rustfmt
             clippy
             rust-analyzer
+            murmur # integration tests
           ]);
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
