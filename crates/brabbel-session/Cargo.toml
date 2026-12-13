@@ -8,3 +8,24 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+brabbel-crypto = { version = "0.1.0", path = "../brabbel-crypto" }
+brabbel-protocol = { version = "0.1.0", path = "../brabbel-protocol" }
+bytes = "1.12.2"
+crossbeam-channel = "0.5.17"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+hex = "0.4.3"
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "tls12", "logging", "std"] }
+rustls-native-certs = "0.8.5"
+sha2 = "0.11.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+brabbel-protocol = { path = "../brabbel-protocol" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "time", "macros", "sync", "process", "io-util"] }
+tracing-subscriber = "0.3.23"

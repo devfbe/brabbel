@@ -1,0 +1,290 @@
+//! Integration tests against a real `mumble-server` (skipped when it is not on PATH).
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use brabbel_protocol::{TARGET_NORMAL, TARGET_SERVER_LOOPBACK};
+use brabbel_session::{
+    Command, ConnectConfig, Event, Identity, OutgoingAudio, RejectType, Session, SessionError,
+};
+use bytes::Bytes;
+use tokio::process::{Child, Command as Process};
+use tokio::time::{sleep, timeout};
+
+const WAIT: Duration = Duration::from_secs(15);
+
+struct Server {
+    _child: Child,
+    _dir: tempfile::TempDir,
+    port: u16,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+async fn start_server(password: Option<&str>) -> Option<Server> {
+    if std::process::Command::new("mumble-server")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        eprintln!("mumble-server not found, skipping");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let ini = dir.path().join("server.ini");
+    std::fs::write(
+        &ini,
+        format!(
+            "database={db}\nhost=127.0.0.1\nport={port}\nwelcometext=hello brabbel\nserverpassword={pw}\nlogfile={log}\n",
+            db = dir.path().join("db.sqlite").display(),
+            pw = password.unwrap_or(""),
+            log = dir.path().join("server.log").display(),
+        ),
+    )
+    .unwrap();
+    let child = Process::new("mumble-server")
+        .args(["-fg", "-ini"])
+        .arg(&ini)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return Some(Server {
+                _child: child,
+                _dir: dir,
+                port,
+            });
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("mumble-server did not start");
+}
+
+async fn next_event(session: &mut Session) -> Event {
+    timeout(WAIT, session.events.recv())
+        .await
+        .expect("timed out waiting for an event")
+        .expect("event channel closed")
+}
+
+/// Waits for the first event matching `f` and returns what it extracts.
+async fn wait_for<T>(session: &mut Session, mut f: impl FnMut(&Event) -> Option<T>) -> T {
+    loop {
+        let event = next_event(session).await;
+        if let Some(value) = f(&event) {
+            return value;
+        }
+        if let Event::Disconnected(result) = event {
+            panic!("disconnected while waiting: {result:?}");
+        }
+    }
+}
+
+/// Connects, accepting the server certificate on first use. Returns the session
+/// and the own session id.
+async fn connect(server: &Server, name: &str) -> (Session, u32) {
+    let mut config = ConnectConfig::new("127.0.0.1", server.port, name);
+    config.identity = Some(Identity::generate(name).unwrap());
+    let rt = tokio::runtime::Handle::current();
+
+    let mut first = brabbel_session::start(config.clone(), &rt);
+    let fingerprint = match next_event(&mut first).await {
+        Event::Disconnected(Err(SessionError::UntrustedCertificate {
+            fingerprint,
+            pinned: None,
+        })) => fingerprint,
+        other => panic!("expected an untrusted certificate, got {other:?}"),
+    };
+
+    config.pinned_fingerprint = Some(fingerprint);
+    let mut session = brabbel_session::start(config, &rt);
+    let own = wait_for(&mut session, |e| match e {
+        Event::Connected {
+            own_session,
+            welcome_text,
+            server_version,
+            ..
+        } => {
+            assert_eq!(welcome_text, "hello brabbel");
+            assert!(server_version.starts_with("1."));
+            Some(*own_session)
+        }
+        _ => None,
+    })
+    .await;
+    (session, own)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_chat_and_talk() {
+    let Some(server) = start_server(None).await else {
+        return;
+    };
+    let (mut alice, alice_id) = connect(&server, "alice").await;
+    let (mut bob, bob_id) = connect(&server, "bob").await;
+    assert_ne!(alice_id, bob_id);
+
+    // Alice learns about Bob.
+    wait_for(&mut alice, |e| match e {
+        Event::UserUpdated(u) if u.session == bob_id && u.name == "bob" => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Text message to the root channel.
+    alice.handle.send(Command::SendChannelText {
+        channel_id: 0,
+        text: "hi <bob>".into(),
+    });
+    let message = wait_for(&mut bob, |e| match e {
+        Event::TextMessage { actor, message, .. } if *actor == Some(alice_id) => {
+            Some(message.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(message, "hi &lt;bob&gt;");
+
+    // Self-mute is reflected back.
+    alice.handle.send(Command::SetSelfMute(true));
+    wait_for(&mut bob, |e| match e {
+        Event::UserUpdated(u) if u.session == alice_id && u.self_mute => Some(()),
+        _ => None,
+    })
+    .await;
+    alice.handle.send(Command::SetSelfMute(false));
+
+    // Audio from Alice reaches Bob, first via the TCP tunnel, then via UDP.
+    let sender = alice.handle.clone();
+    let talker = tokio::spawn(async move {
+        for frame in 0..400u64 {
+            sender.send_audio(OutgoingAudio {
+                frame_number: frame * 2,
+                opus: Bytes::from(vec![0xf8, 0xff, 0xfe, frame as u8]),
+                terminator: false,
+                target: TARGET_NORMAL,
+            });
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let packet = timeout(WAIT, async {
+        loop {
+            match bob.audio.try_recv() {
+                Ok(packet) => break packet,
+                Err(_) => sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .expect("no audio arrived");
+    assert_eq!(packet.session, alice_id);
+    assert_eq!(&packet.opus[..3], &[0xf8, 0xff, 0xfe]);
+
+    wait_for(&mut alice, |e| match e {
+        Event::Transport { udp: true } => Some(()),
+        _ => None,
+    })
+    .await;
+    talker.abort();
+
+    alice.handle.send(Command::Disconnect);
+    wait_for(&mut alice, |e| match e {
+        Event::Disconnected(Ok(())) => Some(()),
+        _ => None,
+    })
+    .await;
+    wait_for(&mut bob, |e| match e {
+        Event::UserRemoved { session, .. } if *session == alice_id => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_loopback_echoes_audio() {
+    let Some(server) = start_server(None).await else {
+        return;
+    };
+    let (session, own) = connect(&server, "echo").await;
+    for frame in 0..5u64 {
+        session.handle.send_audio(OutgoingAudio {
+            frame_number: frame * 2,
+            opus: Bytes::from_static(&[0xf8, 0xff, 0xfe]),
+            terminator: frame == 4,
+            target: TARGET_SERVER_LOOPBACK,
+        });
+    }
+    let packet = tokio::task::spawn_blocking(move || session.audio.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("no loopback audio");
+    assert_eq!(packet.session, own);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_server_password_is_rejected() {
+    let Some(server) = start_server(Some("secret")).await else {
+        return;
+    };
+    let rt = tokio::runtime::Handle::current();
+    let mut config = ConnectConfig::new("127.0.0.1", server.port, "mallory");
+    let mut probe = brabbel_session::start(config.clone(), &rt);
+    let Event::Disconnected(Err(SessionError::UntrustedCertificate { fingerprint, .. })) =
+        next_event(&mut probe).await
+    else {
+        panic!("expected untrusted certificate");
+    };
+    config.pinned_fingerprint = Some(fingerprint);
+    config.password = Some("wrong".into());
+    let mut session = brabbel_session::start(config, &rt);
+    let err = wait_for(&mut session, |e| match e {
+        Event::Disconnected(Err(err)) => Some(err.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        matches!(
+            err,
+            SessionError::Rejected {
+                kind: RejectType::WrongServerPw,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_certificate_is_reported() {
+    let Some(server) = start_server(None).await else {
+        return;
+    };
+    let mut config = ConnectConfig::new("127.0.0.1", server.port, "carol");
+    config.pinned_fingerprint = Some([7; 32]);
+    let mut session = brabbel_session::start(config, &tokio::runtime::Handle::current());
+    match next_event(&mut session).await {
+        Event::Disconnected(Err(SessionError::UntrustedCertificate {
+            pinned: Some(pinned),
+            fingerprint,
+        })) => {
+            assert_eq!(pinned, [7; 32]);
+            assert_ne!(fingerprint, pinned);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
