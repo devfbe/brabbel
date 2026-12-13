@@ -8,3 +8,10 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+bytes = "1.12.2"
+prost = "0.14.6"
+thiserror = "2.0.21"
+tokio-util = { version = "0.7.20", features = ["codec"] }
+
+[build-dependencies]
+prost-build = "0.14.6"
