@@ -1,6 +1,7 @@
 //! The application window and the controller that connects the session,
 //! the audio engine and the widgets (ADR 0010).
 
+mod chat;
 mod dialogs;
 mod push_to_talk;
 mod server_list;
@@ -413,19 +414,34 @@ impl App {
                             .map(|r| format!(" ({})", to_plain_text(&r)))
                             .unwrap_or_default();
                         self.session
-                            .add_message(None, &format!("{} disconnected{suffix}", user.name));
+                            .chat
+                            .add_notice(&format!("{} disconnected{suffix}", user.name));
                     }
+                    self.session.chat.user_left(session, &user.name);
                 }
             }
-            Event::TextMessage { actor, message, .. } => {
+            Event::TextMessage {
+                actor,
+                direct,
+                message,
+                ..
+            } => {
                 let sender = self
                     .conn
                     .borrow()
                     .as_ref()
-                    .map(|c| actor.map_or_else(|| "Server".to_string(), |a| c.user_name(a)));
-                if let Some(sender) = sender {
-                    self.session
-                        .add_message(Some(&sender), &to_plain_text(&message));
+                    .map(|c| actor.map(|a| c.user_name(a)));
+                let Some(sender) = sender else { return };
+                match (actor, sender, direct) {
+                    (Some(actor), Some(name), true) => self
+                        .session
+                        .chat
+                        .add_private_message(actor, &name, &name, &message, false),
+                    (_, sender, _) => {
+                        self.session
+                            .chat
+                            .add_channel_message(sender.as_deref(), &message, false)
+                    }
                 }
             }
             Event::PermissionDenied(text) => self.toast(&text),
@@ -441,7 +457,15 @@ impl App {
                 }
                 self.update_status();
             }
-            Event::ServerConfig { .. } => {}
+            Event::ServerConfig {
+                max_message_length,
+                image_message_length,
+                allow_html,
+            } => self.session.chat.set_limits(chat::Limits {
+                text: max_message_length.map(|l| l as usize),
+                image: image_message_length.map(|l| l as usize),
+                html: allow_html,
+            }),
             Event::Disconnected(result) => self.on_disconnected(result),
         }
     }
@@ -468,9 +492,10 @@ impl App {
 
         self.servers.borrow().set_connecting(None);
         self.nav.push(&self.session.page);
-        let welcome = to_plain_text(welcome_text);
-        if !welcome.is_empty() {
-            self.session.add_message(None, &welcome);
+        if !to_plain_text(welcome_text).is_empty() {
+            self.session
+                .chat
+                .add_channel_message(None, welcome_text, false);
         }
         self.update_status();
         self.update_channel_title();
@@ -516,7 +541,7 @@ impl App {
         };
         drop(conn_ref);
         if let Some(message) = message {
-            self.session.add_message(None, &message);
+            self.session.chat.add_notice(&message);
         }
     }
 
@@ -601,7 +626,7 @@ impl App {
             } else {
                 &channel.name
             };
-            self.session.set_channel_name(name);
+            self.session.set_channel(channel.id, name);
         }
     }
 
@@ -610,20 +635,20 @@ impl App {
     fn on_session_action(self: &Rc<Self>, action: SessionAction) {
         match action {
             SessionAction::JoinChannel(id) => self.send(Command::JoinChannel(id)),
-            SessionAction::SendText(text) => {
-                let target = {
+            SessionAction::SendText { target, html } => self.send_text(target, html),
+            SessionAction::OpenPrivateChat(session) => {
+                let name = {
                     let conn = self.conn.borrow();
                     conn.as_ref()
-                        .and_then(|c| Some((c.own_channel()?, c.own_user()?.name.clone())))
+                        .filter(|c| c.own != Some(session))
+                        .and_then(|c| c.model.users.get(&session))
+                        .map(|u| u.name.clone())
                 };
-                if let Some((channel_id, name)) = target {
-                    self.send(Command::SendText {
-                        target: TextTarget::Channel(channel_id),
-                        html: brabbel_session::text_to_html(&text),
-                    });
-                    self.session.add_message(Some(&name), &text);
+                if let Some(name) = name {
+                    self.session.chat.open_private(session, &name);
                 }
             }
+            SessionAction::ShowError(text) => self.toast(&text),
             SessionAction::SetMute(muted) => {
                 self.controls.set_muted(muted);
                 if !muted {
@@ -671,6 +696,41 @@ impl App {
                 }
             }
             SessionAction::Disconnect => self.disconnect(),
+        }
+    }
+
+    fn send_text(&self, target: TextTarget, html: String) {
+        // The recipient of a private message must still be connected.
+        let lookup = {
+            let conn = self.conn.borrow();
+            let Some(conn) = conn.as_ref() else { return };
+            let Some(own) = conn.own_user() else { return };
+            match target {
+                TextTarget::User(session) => conn
+                    .model
+                    .users
+                    .get(&session)
+                    .map(|user| (own.name.clone(), Some((session, user.name.clone())))),
+                TextTarget::Channel(_) => Some((own.name.clone(), None)),
+            }
+        };
+        let Some((own_name, recipient)) = lookup else {
+            self.toast("This user is no longer on the server");
+            return;
+        };
+        self.send(Command::SendText {
+            target,
+            html: html.clone(),
+        });
+        match recipient {
+            Some((session, name)) => self
+                .session
+                .chat
+                .add_private_message(session, &name, &own_name, &html, true),
+            None => self
+                .session
+                .chat
+                .add_channel_message(Some(&own_name), &html, true),
         }
     }
 

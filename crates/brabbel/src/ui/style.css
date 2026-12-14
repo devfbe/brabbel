@@ -69,3 +69,16 @@ button.talk-button.active {
   background-color: @success_color;
   color: white;
 }
+
+.chat-own {
+  color: @accent_color;
+}
+
+picture.chat-picture {
+  border-radius: 6px;
+  margin-top: 4px;
+}
+
+image.attachment-preview {
+  border-radius: 6px;
+}

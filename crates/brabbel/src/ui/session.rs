@@ -8,8 +8,10 @@ use adw::prelude::*;
 use brabbel_session::{Channel, ServerModel, TreeEntry, User};
 use gtk::glib;
 
+use super::chat::{ChatAction, ChatView};
 use super::push_to_talk::ShortcutState;
 use crate::store::AudioSettings;
+use brabbel_session::TextTarget;
 
 /// Indentation per tree level in pixels.
 const INDENT: i32 = 18;
@@ -20,7 +22,12 @@ const METER_FLOOR_DB: f64 = -80.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionAction {
     JoinChannel(u32),
-    SendText(String),
+    SendText {
+        target: TextTarget,
+        html: String,
+    },
+    OpenPrivateChat(u32),
+    ShowError(String),
     SetMute(bool),
     SetDeaf(bool),
     SetThreshold(f32),
@@ -37,11 +44,8 @@ pub struct SessionPage {
     pub page: adw::NavigationPage,
     pub split: adw::OverlaySplitView,
     title: adw::WindowTitle,
-    chat_title: adw::WindowTitle,
     tree: gtk::ListBox,
-    chat: gtk::ListBox,
-    chat_scroll: gtk::ScrolledWindow,
-    entry: gtk::Entry,
+    pub chat: Rc<ChatView>,
     level: gtk::LevelBar,
     talk: gtk::Button,
     mute: gtk::ToggleButton,
@@ -140,45 +144,19 @@ impl SessionPage {
             .build();
         chat_header.pack_start(&show_sidebar);
 
-        let chat = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["background"])
-            .valign(gtk::Align::End)
-            .build();
-        let chat_clamp = adw::Clamp::builder().maximum_size(800).child(&chat).build();
-        let chat_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&chat_clamp)
-            .build();
-
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Message")
-            .hexpand(true)
-            .build();
-        let send = gtk::Button::builder()
-            .icon_name("mail-send-symbolic")
-            .tooltip_text("Send")
-            .css_classes(["suggested-action", "circular"])
-            .build();
-        let entry_box = gtk::Box::builder()
-            .spacing(6)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        entry_box.append(&entry);
-        entry_box.append(&send);
-        let entry_clamp = adw::Clamp::builder()
-            .maximum_size(800)
-            .child(&entry_box)
-            .build();
+        let chat = ChatView::new(chat_title.clone(), {
+            let on_action = on_action.clone();
+            move |action| match action {
+                ChatAction::Send { target, html } => {
+                    on_action(SessionAction::SendText { target, html })
+                }
+                ChatAction::Error(text) => on_action(SessionAction::ShowError(text)),
+            }
+        });
 
         let content = adw::ToolbarView::new();
         content.add_top_bar(&chat_header);
-        content.set_content(Some(&chat_scroll));
-        content.add_bottom_bar(&entry_clamp);
+        content.set_content(Some(&chat.widget));
 
         let split = adw::OverlaySplitView::builder()
             .sidebar(&sidebar)
@@ -207,11 +185,8 @@ impl SessionPage {
             page,
             split: split.clone(),
             title,
-            chat_title,
             tree,
             chat,
-            chat_scroll,
-            entry,
             level,
             talk,
             mute,
@@ -220,7 +195,7 @@ impl SessionPage {
             user_icons: RefCell::new(HashMap::new()),
             updating,
         });
-        this.connect_signals(on_action, &disconnect, &send, &split);
+        this.connect_signals(on_action, &disconnect, &split);
         this
     }
 
@@ -228,7 +203,6 @@ impl SessionPage {
         &self,
         on_action: impl Fn(SessionAction) + Clone + 'static,
         disconnect: &gtk::Button,
-        send: &gtk::Button,
         split: &adw::OverlaySplitView,
     ) {
         let action = on_action.clone();
@@ -237,30 +211,21 @@ impl SessionPage {
         let action = on_action.clone();
         let split_view = split.clone();
         self.tree.connect_row_activated(move |_, row| {
-            if let Some(id) = row.widget_name().strip_prefix("channel-")
-                && let Ok(id) = id.parse()
-            {
-                action(SessionAction::JoinChannel(id));
+            let name = row.widget_name();
+            let action_for_row = if let Some(id) = name.strip_prefix("channel-") {
+                id.parse().ok().map(SessionAction::JoinChannel)
+            } else {
+                name.strip_prefix("user-")
+                    .and_then(|id| id.parse().ok())
+                    .map(SessionAction::OpenPrivateChat)
+            };
+            if let Some(row_action) = action_for_row {
+                action(row_action);
                 if split_view.is_collapsed() {
                     split_view.set_show_sidebar(false);
                 }
             }
         });
-
-        let submit = {
-            let action = on_action.clone();
-            let entry = self.entry.clone();
-            move || {
-                let text = entry.text().trim().to_string();
-                if !text.is_empty() {
-                    action(SessionAction::SendText(text));
-                    entry.set_text("");
-                }
-            }
-        };
-        let submit_clone = submit.clone();
-        self.entry.connect_activate(move |_| submit_clone());
-        send.connect_clicked(move |_| submit());
 
         let toggles = [
             (
@@ -336,10 +301,9 @@ impl SessionPage {
         self.page.set_title(server_name);
         self.title.set_title(server_name);
         self.title.set_subtitle("Connecting…");
-        self.chat.remove_all();
+        self.chat.reset();
         self.tree.remove_all();
         self.user_icons.borrow_mut().clear();
-        self.entry.set_text("");
         self.updating.set(true);
         self.audio
             .threshold
@@ -360,10 +324,8 @@ impl SessionPage {
         self.title.set_subtitle(status);
     }
 
-    pub fn set_channel_name(&self, name: &str) {
-        self.chat_title.set_subtitle(name);
-        self.entry
-            .set_placeholder_text(Some(&format!("Message {name}")));
+    pub fn set_channel(&self, id: u32, name: &str) {
+        self.chat.set_channel(id, name);
     }
 
     pub fn set_self_state(&self, muted: bool, deafened: bool) {
@@ -575,66 +537,17 @@ impl SessionPage {
             badge("media-record-symbolic", "Recording");
         }
 
+        let is_own = own == Some(user.session);
         let row = gtk::ListBoxRow::builder()
             .child(&row_box)
-            .activatable(false)
+            .activatable(!is_own)
             .name(format!("user-{}", user.session))
             .build();
+        if !is_own {
+            row.set_tooltip_text(Some("Click to send a private message"));
+        }
         self.tree.append(&row);
         icon
-    }
-
-    /// Appends a chat message. `sender` is `None` for system messages.
-    pub fn add_message(&self, sender: Option<&str>, text: &str) {
-        let row_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .css_classes(["chat-row"])
-            .build();
-        let time = glib::DateTime::now_local()
-            .and_then(|t| t.format("%H:%M"))
-            .map(|t| t.to_string())
-            .unwrap_or_default();
-        let header = gtk::Box::builder().spacing(8).build();
-        let sender_label = gtk::Label::builder()
-            .label(sender.unwrap_or("Server"))
-            .xalign(0.0)
-            .css_classes(["chat-sender"])
-            .build();
-        if sender.is_none() {
-            sender_label.add_css_class("dim-label");
-        }
-        header.append(&sender_label);
-        header.append(
-            &gtk::Label::builder()
-                .label(time)
-                .css_classes(["dim-label", "caption"])
-                .build(),
-        );
-        let body = gtk::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .selectable(true)
-            .build();
-        if sender.is_none() {
-            body.add_css_class("chat-system");
-        }
-        row_box.append(&header);
-        row_box.append(&body);
-        let row = gtk::ListBoxRow::builder()
-            .child(&row_box)
-            .activatable(false)
-            .focusable(false)
-            .build();
-        self.chat.append(&row);
-
-        // Keep the newest message in view once GTK has measured the new row.
-        let adjustment = self.chat_scroll.vadjustment();
-        glib::idle_add_local_once(move || {
-            adjustment.set_value(adjustment.upper() - adjustment.page_size());
-        });
     }
 }
 

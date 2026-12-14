@@ -1,6 +1,8 @@
 //! brabbel: a Mumble client for the Linux desktop.
 
 mod html;
+mod image;
+mod rich_text;
 mod store;
 mod ui;
 
