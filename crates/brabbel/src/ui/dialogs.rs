@@ -103,10 +103,10 @@ pub fn server_dialog(
     dialog.present(Some(parent));
 }
 
-/// Formats a fingerprint as colon-separated hex pairs in lines of 16 bytes.
+/// Formats a fingerprint as colon-separated hex pairs in lines of 8 bytes.
 pub fn format_fingerprint(fingerprint: &Fingerprint) -> String {
     fingerprint
-        .chunks(16)
+        .chunks(8)
         .map(|line| {
             line.iter()
                 .map(|b| format!("{b:02X}"))
@@ -227,8 +227,8 @@ mod tests {
         fp[31] = 0x01;
         let text = super::format_fingerprint(&fp);
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 4);
         assert!(lines[0].starts_with("AB:00"));
-        assert!(lines[1].ends_with(":01"));
+        assert!(lines[3].ends_with(":01"));
     }
 }
