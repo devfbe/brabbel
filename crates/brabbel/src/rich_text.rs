@@ -12,6 +12,9 @@ use html5gum::{Token, Tokenizer};
 
 /// Embedded images larger than this (base64-encoded) are not decoded.
 const MAX_IMAGE_SOURCE: usize = 4 * 1024 * 1024;
+/// Formatting nested deeper than this is ignored; deep nesting of `<big>`
+/// and the like would make text layout very slow.
+const MAX_DEPTH: usize = 16;
 
 /// A piece of a rendered message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +134,7 @@ impl Renderer {
                     .rev()
                     .find(|f| f.name == "ol" || f.name == "ul")
                     .and_then(|f| f.counter.as_mut().map(|c| std::mem::replace(c, *c + 1)));
-                let indent = "  ".repeat(self.list_depth().saturating_sub(1));
+                let indent = "  ".repeat(self.list_depth().clamp(1, 8) - 1);
                 match number {
                     Some(n) => self.markup.push_str(&format!("{indent}{n}. ")),
                     None => self.markup.push_str(&format!("{indent}• ")),
@@ -159,6 +162,10 @@ impl Renderer {
         }
         if !span.is_empty() {
             wrap("span", &span);
+        }
+        if self.stack.len() >= MAX_DEPTH {
+            open.clear();
+            close.clear();
         }
         self.markup.push_str(&open);
         self.push_frame(name, open, close);
@@ -638,6 +645,17 @@ mod tests {
         assert_eq!(markup("<b><i>x</b>y</i>"), "<b><i>x</i></b>y");
         // Unclosed tags are closed at the end.
         assert_eq!(markup("<b>x"), "<b>x</b>");
+    }
+
+    #[test]
+    fn nesting_depth_is_limited() {
+        let html = "<big>".repeat(10_000) + "x";
+        let m = markup(&html);
+        assert_eq!(m.matches("<big>").count(), MAX_DEPTH);
+        assert_eq!(m.matches("</big>").count(), MAX_DEPTH);
+        assert!(gtk::pango::parse_markup(&m, '\0').is_ok());
+        let lists = "<ul><li>".repeat(100) + "deep";
+        assert!(markup(&lists).ends_with("              • deep"));
     }
 
     #[test]

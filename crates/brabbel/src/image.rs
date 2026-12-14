@@ -3,7 +3,7 @@
 
 use base64::Engine;
 use gtk::gdk_pixbuf::prelude::*;
-use gtk::{gdk, gdk_pixbuf, glib};
+use gtk::{gdk, gdk_pixbuf};
 
 /// Received images with more pixels than this are not decoded, so a small
 /// file cannot make the client allocate gigabytes.
@@ -83,12 +83,72 @@ fn acceptable(w: u32, h: u32) -> bool {
 
 /// Decodes a received image, refusing unknown formats and huge sizes.
 pub fn texture(bytes: &[u8]) -> Option<gdk::Texture> {
-    let (_, w, h) = probe(bytes)?;
-    if !acceptable(w, h) {
-        tracing::debug!(w, h, "image too large to show");
+    let (format, w, h) = probe(bytes)?;
+    if !acceptable(w, h) || (format == Format::Gif && !gif_frames_fit(bytes, w, h)) {
+        tracing::debug!(w, h, "image too large or malformed");
         return None;
     }
-    gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()
+    // The header can lie; the decoder reports the size it will allocate,
+    // and `decode` scales anything too large before allocating it.
+    let pixbuf = decode(bytes).ok()?;
+    if !acceptable(pixbuf.width() as u32, pixbuf.height() as u32) {
+        return None;
+    }
+    #[allow(deprecated)] // `for_pixbuf` is deprecated only in GTK 4.20.
+    Some(gdk::Texture::for_pixbuf(&pixbuf))
+}
+
+/// Most frames a received GIF may have.
+const MAX_GIF_FRAMES: usize = 1000;
+
+/// Whether every frame of a GIF lies within its logical screen, which is the
+/// size [`probe`] reports. Decoders allocate per frame, so a frame larger
+/// than the screen would bypass the size check.
+fn gif_frames_fit(bytes: &[u8], screen_w: u32, screen_h: u32) -> bool {
+    fn skip_sub_blocks(bytes: &[u8], mut i: usize) -> Option<usize> {
+        loop {
+            let len = usize::from(*bytes.get(i)?);
+            i += 1;
+            if len == 0 {
+                return Some(i);
+            }
+            i += len;
+        }
+    }
+    fn color_table(flags: u8) -> usize {
+        if flags & 0x80 != 0 {
+            3 << ((flags & 0x07) + 1)
+        } else {
+            0
+        }
+    }
+    fn walk(bytes: &[u8], screen_w: u32, screen_h: u32) -> Option<bool> {
+        let mut i = 13 + color_table(*bytes.get(10)?);
+        let mut frames = 0;
+        loop {
+            match *bytes.get(i)? {
+                0x3b => return Some(true),
+                0x21 => i = skip_sub_blocks(bytes, i + 2)?,
+                0x2c => {
+                    let field = |o: usize| -> Option<u32> {
+                        Some(
+                            u16::from_le_bytes(bytes.get(i + o..i + o + 2)?.try_into().ok()?)
+                                .into(),
+                        )
+                    };
+                    let (left, top, w, h) = (field(1)?, field(3)?, field(5)?, field(7)?);
+                    frames += 1;
+                    if left + w > screen_w || top + h > screen_h || frames > MAX_GIF_FRAMES {
+                        return Some(false);
+                    }
+                    i += 10 + color_table(*bytes.get(i + 9)?) + 1;
+                    i = skip_sub_blocks(bytes, i)?;
+                }
+                _ => return Some(false),
+            }
+        }
+    }
+    walk(bytes, screen_w, screen_h).unwrap_or(false)
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -245,6 +305,42 @@ mod tests {
         assert!(!acceptable(100_000, 100_000));
         assert!(!acceptable(0, 10));
         assert!(acceptable(1920, 1080));
+    }
+
+    /// The classic 1×1 transparent GIF.
+    const TINY_GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+    #[test]
+    fn decodes_received_images() {
+        let gif = base64::engine::general_purpose::STANDARD
+            .decode(TINY_GIF)
+            .unwrap();
+        assert!(gif_frames_fit(&gif, 1, 1));
+        assert!(texture(&gif).is_some());
+        let png = png(5, 3);
+        let texture = texture(&png).unwrap();
+        assert_eq!(
+            (
+                gdk::prelude::TextureExt::width(&texture),
+                gdk::prelude::TextureExt::height(&texture)
+            ),
+            (5, 3)
+        );
+    }
+
+    #[test]
+    fn gif_frames_larger_than_the_screen_are_refused() {
+        let mut gif = b"GIF89a\x02\x00\x02\x00\x00\x00\x00".to_vec();
+        gif.push(0x2c);
+        gif.extend_from_slice(&[0, 0, 0, 0]);
+        gif.extend_from_slice(&5000u16.to_le_bytes());
+        gif.extend_from_slice(&5000u16.to_le_bytes());
+        gif.extend_from_slice(&[0, 2, 0, 0x3b]);
+        assert_eq!(probe(&gif), Some((Format::Gif, 2, 2)));
+        assert!(!gif_frames_fit(&gif, 2, 2));
+        assert!(texture(&gif).is_none());
+        // Truncated files are refused as well.
+        assert!(!gif_frames_fit(&gif[..14], 2, 2));
     }
 
     #[test]
