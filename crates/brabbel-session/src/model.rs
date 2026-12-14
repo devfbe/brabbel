@@ -42,6 +42,20 @@ impl User {
     }
 }
 
+/// One row of the flattened channel tree, see [`ServerModel::tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeEntry<'a> {
+    Channel {
+        channel: &'a Channel,
+        depth: usize,
+        user_count: usize,
+    },
+    User {
+        user: &'a User,
+        depth: usize,
+    },
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ServerModel {
     pub channels: BTreeMap<u32, Channel>,
@@ -155,13 +169,67 @@ impl ServerModel {
             .values()
             .filter(|c| c.parent == Some(channel_id))
             .collect();
-        children.sort_by(|a, b| {
-            a.position
-                .cmp(&b.position)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        children.sort_by(|a, b| channel_order(a, b));
         children
     }
+
+    /// The channel tree from the root in display order: each channel is
+    /// followed by its users and then its sub-channels. Channels the server
+    /// placed in a parent cycle or outside the root's subtree are left out.
+    ///
+    /// Runs in O(n log n) without recursion, since the server controls the
+    /// shape and size of the tree.
+    pub fn tree(&self) -> Vec<TreeEntry<'_>> {
+        let mut children: BTreeMap<u32, Vec<&Channel>> = BTreeMap::new();
+        for channel in self.channels.values() {
+            if let Some(parent) = channel.parent {
+                children.entry(parent).or_default().push(channel);
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by(|a, b| channel_order(a, b));
+        }
+        let mut users: BTreeMap<u32, Vec<&User>> = BTreeMap::new();
+        for user in self.users.values() {
+            users.entry(user.channel_id).or_default().push(user);
+        }
+        for list in users.values_mut() {
+            list.sort_by_key(|u| u.name.to_lowercase());
+        }
+
+        let mut entries = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![(0u32, 0usize)];
+        while let Some((id, depth)) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let Some(channel) = self.channels.get(&id) else {
+                continue;
+            };
+            let channel_users = users.remove(&id).unwrap_or_default();
+            entries.push(TreeEntry::Channel {
+                channel,
+                depth,
+                user_count: channel_users.len(),
+            });
+            entries.extend(channel_users.into_iter().map(|user| TreeEntry::User {
+                user,
+                depth: depth + 1,
+            }));
+            if let Some(kids) = children.get(&id) {
+                stack.extend(kids.iter().rev().map(|c| (c.id, depth + 1)));
+            }
+        }
+        entries
+    }
+}
+
+/// Upstream's channel order: by position, then by name ignoring case.
+fn channel_order(a: &Channel, b: &Channel) -> std::cmp::Ordering {
+    a.position
+        .cmp(&b.position)
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
 }
 
 #[cfg(test)]
@@ -245,6 +313,82 @@ mod tests {
         }
         let ids: Vec<_> = model.children_of(0).iter().map(|c| c.id).collect();
         assert_eq!(ids, vec![3, 2, 1]);
+    }
+
+    fn channel(model: &mut ServerModel, id: u32, parent: u32, name: &str) {
+        model.apply_channel_state(&tcp::ChannelState {
+            channel_id: Some(id),
+            parent: Some(parent),
+            name: Some(name.into()),
+            ..Default::default()
+        });
+    }
+
+    fn describe(entries: &[TreeEntry<'_>]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| match e {
+                TreeEntry::Channel { channel, depth, .. } => format!("{depth}#{}", channel.name),
+                TreeEntry::User { user, depth } => format!("{depth}@{}", user.name),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tree_lists_users_before_subchannels() {
+        let mut model = ServerModel::default();
+        model.apply_channel_state(&tcp::ChannelState {
+            channel_id: Some(0),
+            name: Some("Root".into()),
+            ..Default::default()
+        });
+        channel(&mut model, 1, 0, "Gaming");
+        channel(&mut model, 2, 1, "Squad");
+        channel(&mut model, 3, 0, "AFK");
+        model.apply_user_state(&tcp::UserState {
+            session: Some(1),
+            name: Some("bob".into()),
+            channel_id: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(
+            describe(&model.tree()),
+            ["0#Root", "1#AFK", "1#Gaming", "2@bob", "2#Squad"]
+        );
+    }
+
+    #[test]
+    fn tree_survives_parent_cycles() {
+        let mut model = ServerModel::default();
+        model.apply_channel_state(&tcp::ChannelState {
+            channel_id: Some(0),
+            name: Some("Root".into()),
+            ..Default::default()
+        });
+        channel(&mut model, 1, 0, "A");
+        channel(&mut model, 2, 1, "B");
+        // A malicious server makes A a child of B: A <-> B.
+        channel(&mut model, 1, 2, "A");
+        let tree = model.tree();
+        assert_eq!(describe(&tree), ["0#Root"]);
+
+        // A cycle reachable from the root is cut at the repeated channel.
+        channel(&mut model, 3, 0, "C");
+        channel(&mut model, 2, 3, "B");
+        assert_eq!(describe(&model.tree()), ["0#Root", "1#C", "2#B", "3#A"]);
+    }
+
+    #[test]
+    fn deep_trees_do_not_overflow_the_stack() {
+        let mut model = ServerModel::default();
+        model.apply_channel_state(&tcp::ChannelState {
+            channel_id: Some(0),
+            ..Default::default()
+        });
+        for id in 1..100_000 {
+            channel(&mut model, id, id - 1, "x");
+        }
+        assert_eq!(model.tree().len(), 100_000);
     }
 
     #[test]

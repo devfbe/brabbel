@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 pub use brabbel_protocol::tcp::reject::RejectType;
 pub use error::SessionError;
 pub use identity::{Identity, IdentityError};
-pub use model::{Channel, ServerModel, User};
+pub use model::{Channel, ServerModel, TreeEntry, User};
 pub use tls::{Fingerprint, fingerprint};
 
 /// Everything needed to connect to one server.

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use brabbel_session::{ServerModel, User};
+use brabbel_session::{Channel, ServerModel, TreeEntry, User};
 use gtk::glib;
 
 /// Indentation per tree level in pixels.
@@ -385,8 +385,18 @@ impl SessionPage {
         self.tree.remove_all();
         let mut icons = self.user_icons.borrow_mut();
         icons.clear();
-        if model.channels.contains_key(&0) {
-            self.add_channel(model, 0, 0, own, talking, &mut icons);
+        for entry in model.tree() {
+            match entry {
+                TreeEntry::Channel {
+                    channel,
+                    depth,
+                    user_count,
+                } => self.add_channel(channel, depth, user_count),
+                TreeEntry::User { user, depth } => {
+                    let icon = self.add_user(user, depth, own, talking);
+                    icons.insert(user.session, icon);
+                }
+            }
         }
         drop(icons);
 
@@ -404,26 +414,14 @@ impl SessionPage {
         }
     }
 
-    fn add_channel(
-        &self,
-        model: &ServerModel,
-        id: u32,
-        depth: i32,
-        own: Option<u32>,
-        talking: &HashSet<u32>,
-        icons: &mut HashMap<u32, gtk::Image>,
-    ) {
-        let Some(channel) = model.channels.get(&id) else {
-            return;
-        };
-        let users = model.users_in(id);
+    fn add_channel(&self, channel: &Channel, depth: usize, user_count: usize) {
         let row_box = gtk::Box::builder()
             .spacing(8)
-            .margin_start(depth * INDENT)
+            .margin_start(indent(depth))
             .build();
         row_box.append(&gtk::Image::from_icon_name("folder-symbolic"));
         let name = gtk::Label::builder()
-            .label(if channel.name.is_empty() && id == 0 {
+            .label(if channel.name.is_empty() && channel.id == 0 {
                 "Root"
             } else {
                 &channel.name
@@ -434,42 +432,32 @@ impl SessionPage {
             .css_classes(["channel-name"])
             .build();
         row_box.append(&name);
-        if !users.is_empty() {
+        if user_count > 0 {
             row_box.append(
                 &gtk::Label::builder()
-                    .label(users.len().to_string())
+                    .label(user_count.to_string())
                     .css_classes(["dim-label", "caption"])
                     .build(),
             );
         }
         let row = gtk::ListBoxRow::builder()
             .child(&row_box)
-            .name(format!("channel-{id}"))
+            .name(format!("channel-{}", channel.id))
             .tooltip_text("Click to join")
             .build();
         self.tree.append(&row);
-
-        for user in users {
-            self.add_user(user, depth + 1, own, talking, icons);
-        }
-        for child in model.children_of(id) {
-            if child.id != id {
-                self.add_channel(model, child.id, depth + 1, own, talking, icons);
-            }
-        }
     }
 
     fn add_user(
         &self,
         user: &User,
-        depth: i32,
+        depth: usize,
         own: Option<u32>,
         talking: &HashSet<u32>,
-        icons: &mut HashMap<u32, gtk::Image>,
-    ) {
+    ) -> gtk::Image {
         let row_box = gtk::Box::builder()
             .spacing(8)
-            .margin_start(depth * INDENT)
+            .margin_start(indent(depth))
             .build();
         let icon = gtk::Image::builder()
             .icon_name("avatar-default-symbolic")
@@ -518,7 +506,7 @@ impl SessionPage {
             .name(format!("user-{}", user.session))
             .build();
         self.tree.append(&row);
-        icons.insert(user.session, icon);
+        icon
     }
 
     /// Appends a chat message. `sender` is `None` for system messages.
@@ -573,6 +561,11 @@ impl SessionPage {
             adjustment.set_value(adjustment.upper() - adjustment.page_size());
         });
     }
+}
+
+/// Left margin for a tree row, capped so absurdly deep trees stay usable.
+fn indent(depth: usize) -> i32 {
+    INDENT * depth.min(12) as i32
 }
 
 /// Maps dBFS to the 0..1 range of the level bars.
