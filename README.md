@@ -1,11 +1,12 @@
+<p align="center"><img src="docs/images/logo.png" width="128" alt="brabbel logo"></p>
+
 # brabbel
 
 A Mumble client for the Linux desktop, written in Rust.
 
 brabbel deliberately does less than the official client: it speaks only the
-current Mumble protocol, uses only PipeWire and Opus, and has no
-push-to-talk. In return it stays small and looks at home on a modern GNOME
-desktop.
+current Mumble protocol and uses only PipeWire and Opus. In return it stays
+small and looks at home on a modern GNOME desktop.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/session-dark.png">
@@ -20,8 +21,10 @@ desktop.
 
 - **Voice**: Opus over encrypted UDP (OCB2-AES128, compatible with Mumble),
   falls back to TCP tunnelling when UDP is blocked
-- **Voice activation** instead of push-to-talk, with RNNoise noise
-  suppression and a level meter that shows when others can hear you
+- **Voice activation** with RNNoise noise suppression and a level meter
+  that shows when others can hear you, or **push-to-talk** with a global
+  shortcut (through the desktop portal, so it works on Wayland) and an
+  on-screen talk button
 - **PipeWire native** capture and playback, with a jitter buffer and packet
   loss concealment per speaker
 - **Channel tree** with live talking indicators, mute and deafen state;
@@ -37,7 +40,7 @@ desktop.
 - Servers older than Mumble 1.5 (legacy UDP format)
 - Codecs other than Opus (CELT, Speex)
 - ALSA, PulseAudio or JACK backends
-- Push-to-talk and global shortcuts
+- Global shortcuts other than push-to-talk
 - Windows and macOS
 
 The reasoning is in the [PRD](docs/prd/0001-brabbel-v1.md) and the
