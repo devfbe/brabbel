@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.devfbe.Brabbel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>brabbel</name>
+  <summary>Talk with friends on Mumble servers</summary>
+  <developer id="io.github.devfbe">
+    <name>Felix Becker</name>
+  </developer>
+  <description>
+    <p>
+      brabbel is a Mumble client for the Linux desktop. It connects to Mumble
+      servers 1.5 and newer and is built for PipeWire and GNOME.
+    </p>
+    <ul>
+      <li>Low-latency Opus voice over encrypted UDP, with TCP fallback</li>
+      <li>Voice activation with noise suppression, or push-to-talk with a global shortcut</li>
+      <li>Channel tree with live talking indicators</li>
+      <li>Text chat in the current channel</li>
+      <li>Server certificates are pinned on first use</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.devfbe.Brabbel.desktop</launchable>
+  <url type="homepage">https://github.com/devfbe/brabbel</url>
+  <url type="bugtracker">https://github.com/devfbe/brabbel/issues</url>
+  <url type="vcs-browser">https://github.com/devfbe/brabbel</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Channel tree, chat and level meter</caption>
+      <image>https://raw.githubusercontent.com/devfbe/brabbel/main/docs/screenshots/session.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Voice settings</caption>
+      <image>https://raw.githubusercontent.com/devfbe/brabbel/main/docs/screenshots/voice.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Saved servers</caption>
+      <image>https://raw.githubusercontent.com/devfbe/brabbel/main/docs/screenshots/servers.png</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-14">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -210,10 +210,13 @@ pub fn password_dialog(
 pub fn about_dialog(parent: &impl IsA<gtk::Widget>) {
     adw::AboutDialog::builder()
         .application_name("brabbel")
-        .application_icon("audio-input-microphone-symbolic")
+        .application_icon("io.github.devfbe.Brabbel")
         .version(env!("CARGO_PKG_VERSION"))
         .comments("A Mumble client for the Linux desktop")
         .developer_name("The brabbel contributors")
+        .license_type(gtk::License::MitX11)
+        .website("https://github.com/devfbe/brabbel")
+        .issue_url("https://github.com/devfbe/brabbel/issues")
         .build()
         .present(Some(parent));
 }

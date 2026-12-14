@@ -32,6 +32,12 @@
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           inherit nativeBuildInputs buildInputs;
+          postInstall = ''
+            install -Dm644 data/io.github.devfbe.Brabbel.desktop -t $out/share/applications
+            install -Dm644 data/io.github.devfbe.Brabbel.metainfo.xml -t $out/share/metainfo
+            cp -r data/icons $out/share/icons
+            desktop-file-validate $out/share/applications/*.desktop
+          '';
           meta = {
             description = "Mumble client for the Linux desktop";
             homepage = "https://github.com/devfbe/brabbel";

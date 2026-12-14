@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=brabbel
+GenericName=Voice Chat
+Comment=Talk with friends on Mumble servers
+Exec=brabbel
+Icon=io.github.devfbe.Brabbel
+Terminal=false
+Categories=Network;Chat;InstantMessaging;GTK;
+Keywords=Mumble;Voice;VoIP;Gaming;Talk;
+StartupNotify=true

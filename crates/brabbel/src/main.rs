@@ -7,7 +7,7 @@ mod ui;
 use adw::prelude::*;
 use gtk::glib;
 
-const APP_ID: &str = "dev.brabbel.Brabbel";
+const APP_ID: &str = "io.github.devfbe.Brabbel";
 
 fn main() -> glib::ExitCode {
     tracing_subscriber::fmt()
@@ -39,7 +39,12 @@ fn main() -> glib::ExitCode {
                 &provider,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
+            // Running from the source tree, the icons are not installed yet.
+            #[cfg(debug_assertions)]
+            gtk::IconTheme::for_display(&display)
+                .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
         }
+        gtk::Window::set_default_icon_name(APP_ID);
     });
     let handle = runtime.handle().clone();
     app.connect_activate(move |app| {
