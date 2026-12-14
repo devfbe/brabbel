@@ -13,7 +13,6 @@
         nativeBuildInputs = with pkgs; [
           pkg-config
           rustPlatform.bindgenHook
-          protobuf
           cmake # bundled libopus
           wrapGAppsHook4
           desktop-file-utils
