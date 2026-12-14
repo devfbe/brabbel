@@ -20,7 +20,7 @@ use tokio_util::codec::Framed;
 use crate::error::SessionError;
 use crate::model::ServerModel;
 use crate::tls::{self, TofuVerifier};
-use crate::{Command, ConnectConfig, Event, IncomingAudio, OutgoingAudio};
+use crate::{Command, ConnectConfig, Event, IncomingAudio, OutgoingAudio, TextTarget};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(5);
@@ -298,6 +298,7 @@ impl Connection {
             }
             TcpMessage::ServerConfig(c) => self.emit(Event::ServerConfig {
                 max_message_length: c.message_length.filter(|&l| l > 0),
+                image_message_length: c.image_message_length.filter(|&l| l > 0),
                 allow_html: c.allow_html.unwrap_or(true),
             }),
             TcpMessage::TextMessage(t) => self.emit(Event::TextMessage {
@@ -511,10 +512,15 @@ impl Connection {
                 })
                 .await
             }
-            Command::SendChannelText { channel_id, text } => {
+            Command::SendText { target, html } => {
+                let (channel_id, session) = match target {
+                    TextTarget::Channel(id) => (vec![id], vec![]),
+                    TextTarget::User(id) => (vec![], vec![id]),
+                };
                 self.send(tcp::TextMessage {
-                    channel_id: vec![channel_id],
-                    message: crate::text_to_html(&text),
+                    channel_id,
+                    session,
+                    message: html,
                     ..Default::default()
                 })
                 .await

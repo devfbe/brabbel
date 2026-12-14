@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use brabbel_audio::{CapturePipeline, CaptureSettings, FRAME, SAMPLE_RATE};
-use brabbel_session::{Command, ConnectConfig, Event, SessionError};
+use brabbel_session::{Command, ConnectConfig, Event, SessionError, TextTarget};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,9 +43,9 @@ fn main() {
     session.handle.send(Command::JoinChannel(channel));
     if let Some(text) = message {
         std::thread::sleep(Duration::from_millis(500));
-        session.handle.send(Command::SendChannelText {
-            channel_id: channel,
-            text,
+        session.handle.send(Command::SendText {
+            target: TextTarget::Channel(channel),
+            html: brabbel_session::text_to_html(&text),
         });
     }
 

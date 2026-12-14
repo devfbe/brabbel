@@ -6,6 +6,7 @@ use std::time::Duration;
 use brabbel_protocol::{TARGET_NORMAL, TARGET_SERVER_LOOPBACK};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, OutgoingAudio, RejectType, Session, SessionError,
+    TextTarget,
 };
 use bytes::Bytes;
 use tokio::process::{Child, Command as Process};
@@ -147,18 +148,40 @@ async fn two_clients_chat_and_talk() {
     .await;
 
     // Text message to the root channel.
-    alice.handle.send(Command::SendChannelText {
-        channel_id: 0,
-        text: "hi <bob>".into(),
+    alice.handle.send(Command::SendText {
+        target: TextTarget::Channel(0),
+        html: brabbel_session::text_to_html("hi <bob>"),
     });
-    let message = wait_for(&mut bob, |e| match e {
-        Event::TextMessage { actor, message, .. } if *actor == Some(alice_id) => {
-            Some(message.clone())
-        }
+    let (message, direct) = wait_for(&mut bob, |e| match e {
+        Event::TextMessage {
+            actor,
+            message,
+            direct,
+            ..
+        } if *actor == Some(alice_id) => Some((message.clone(), *direct)),
         _ => None,
     })
     .await;
     assert_eq!(message, "hi &lt;bob&gt;");
+    assert!(!direct);
+
+    // A private message reaches only Bob, marked as direct.
+    alice.handle.send(Command::SendText {
+        target: TextTarget::User(bob_id),
+        html: "<b>psst</b>".into(),
+    });
+    let (message, direct) = wait_for(&mut bob, |e| match e {
+        Event::TextMessage {
+            actor,
+            message,
+            direct,
+            ..
+        } if *actor == Some(alice_id) => Some((message.clone(), *direct)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(message, "<b>psst</b>");
+    assert!(direct);
 
     // Self-mute is reflected back.
     alice.handle.send(Command::SetSelfMute(true));

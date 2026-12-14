@@ -50,14 +50,22 @@ impl ConnectConfig {
     }
 }
 
+/// Where a text message goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextTarget {
+    Channel(u32),
+    /// A private message to the user with this session ID.
+    User(u32),
+}
+
 /// Requests from the UI to the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     JoinChannel(u32),
-    /// Sends plain text to a channel; it is escaped for the server's HTML.
-    SendChannelText {
-        channel_id: u32,
-        text: String,
+    /// Sends a message, which may contain HTML (see [`text_to_html`]).
+    SendText {
+        target: TextTarget,
+        html: String,
     },
     SetSelfMute(bool),
     /// Deafening also mutes, like upstream.
@@ -115,7 +123,10 @@ pub enum Event {
     },
     PermissionDenied(String),
     ServerConfig {
+        /// Maximum length of a message without images, in bytes.
         max_message_length: Option<u32>,
+        /// Maximum length of a message with images, in bytes.
+        image_message_length: Option<u32>,
         allow_html: bool,
     },
     /// Whether voice currently travels over UDP (true) or the TCP tunnel.

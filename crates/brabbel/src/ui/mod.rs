@@ -16,7 +16,7 @@ use adw::prelude::*;
 use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
-    SessionHandle,
+    SessionHandle, TextTarget,
 };
 use gtk::{gio, glib};
 
@@ -617,9 +617,9 @@ impl App {
                         .and_then(|c| Some((c.own_channel()?, c.own_user()?.name.clone())))
                 };
                 if let Some((channel_id, name)) = target {
-                    self.send(Command::SendChannelText {
-                        channel_id,
-                        text: text.clone(),
+                    self.send(Command::SendText {
+                        target: TextTarget::Channel(channel_id),
+                        html: brabbel_session::text_to_html(&text),
                     });
                     self.session.add_message(Some(&name), &text);
                 }
