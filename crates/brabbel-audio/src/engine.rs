@@ -1,0 +1,313 @@
+//! Wires the capture pipeline and the mixer to PipeWire and a session.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use brabbel_session::{IncomingAudio, SessionHandle};
+use pipewire as pw;
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::backend::{self, BackendParts, BackendStats};
+use crate::{CapturePipeline, CaptureSettings, FRAME, Mixer, SAMPLE_RATE, TalkingChange};
+
+const CAPTURE_CAPACITY: usize = SAMPLE_RATE as usize; // 1 s
+const PLAYBACK_CAPACITY: usize = SAMPLE_RATE as usize / 2; // 0.5 s
+/// Initial playback buffer fill; grows on underruns.
+const INITIAL_PLAYBACK_FILL: usize = 3 * FRAME;
+const MAX_PLAYBACK_FILL: usize = 12 * FRAME;
+const WORKER_PERIOD: Duration = Duration::from_millis(2);
+
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    #[error("PipeWire is not available: {0}")]
+    PipeWire(String),
+    #[error("Opus: {0}")]
+    Opus(#[from] opus::Error),
+    #[error("could not start audio thread: {0}")]
+    Thread(#[from] std::io::Error),
+}
+
+/// Settings the UI changes while audio runs. All reads are lock-free.
+#[derive(Debug)]
+pub struct AudioControls {
+    muted: AtomicBool,
+    deafened: AtomicBool,
+    noise_suppression: AtomicBool,
+    loopback: AtomicBool,
+    threshold_db: AtomicU32,
+}
+
+impl Default for AudioControls {
+    fn default() -> Self {
+        let defaults = CaptureSettings::default();
+        Self {
+            muted: AtomicBool::new(defaults.muted),
+            deafened: AtomicBool::new(false),
+            noise_suppression: AtomicBool::new(defaults.noise_suppression),
+            loopback: AtomicBool::new(defaults.loopback),
+            threshold_db: AtomicU32::new(defaults.threshold_db.to_bits()),
+        }
+    }
+}
+
+impl AudioControls {
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+    pub fn set_deafened(&self, deafened: bool) {
+        self.deafened.store(deafened, Ordering::Relaxed);
+    }
+    pub fn set_noise_suppression(&self, on: bool) {
+        self.noise_suppression.store(on, Ordering::Relaxed);
+    }
+    pub fn set_loopback(&self, on: bool) {
+        self.loopback.store(on, Ordering::Relaxed);
+    }
+    pub fn set_threshold_db(&self, db: f32) {
+        self.threshold_db.store(db.to_bits(), Ordering::Relaxed);
+    }
+    pub fn threshold_db(&self) -> f32 {
+        f32::from_bits(self.threshold_db.load(Ordering::Relaxed))
+    }
+
+    fn capture_settings(&self) -> CaptureSettings {
+        CaptureSettings {
+            muted: self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed),
+            noise_suppression: self.noise_suppression.load(Ordering::Relaxed),
+            threshold_db: self.threshold_db(),
+            loopback: self.loopback.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Values the UI polls for the level meter.
+#[derive(Debug)]
+pub struct AudioMeter {
+    level_db: AtomicU32,
+    transmitting: AtomicBool,
+}
+
+impl Default for AudioMeter {
+    fn default() -> Self {
+        Self {
+            level_db: AtomicU32::new((-96.0f32).to_bits()),
+            transmitting: AtomicBool::new(false),
+        }
+    }
+}
+
+impl AudioMeter {
+    /// Input level after noise suppression, in dBFS.
+    pub fn level_db(&self) -> f32 {
+        f32::from_bits(self.level_db.load(Ordering::Relaxed))
+    }
+    pub fn transmitting(&self) -> bool {
+        self.transmitting.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioEvent {
+    Talking(TalkingChange),
+    Transmitting(bool),
+}
+
+/// Running audio for one session. Dropping it stops all audio threads.
+pub struct AudioEngine {
+    pub controls: Arc<AudioControls>,
+    pub meter: Arc<AudioMeter>,
+    pub events: crossbeam_channel::Receiver<AudioEvent>,
+    stop: Arc<AtomicBool>,
+    quit_pipewire: pw::channel::Sender<()>,
+    worker: Option<JoinHandle<()>>,
+    pipewire: Option<JoinHandle<()>>,
+}
+
+impl AudioEngine {
+    pub fn start(
+        session: SessionHandle,
+        incoming: crossbeam_channel::Receiver<IncomingAudio>,
+        controls: Arc<AudioControls>,
+    ) -> Result<Self, AudioError> {
+        let (capture_tx, capture_rx) = RingBuffer::new(CAPTURE_CAPACITY);
+        let (playback_tx, playback_rx) = RingBuffer::new(PLAYBACK_CAPACITY);
+        let stats = Arc::new(BackendStats::default());
+        let (quit_tx, quit_rx) = pw::channel::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+        let pipewire = std::thread::Builder::new()
+            .name("brabbel-pipewire".into())
+            .spawn({
+                let stats = stats.clone();
+                move || {
+                    backend::run(BackendParts {
+                        capture: capture_tx,
+                        playback: playback_rx,
+                        stats,
+                        quit: quit_rx,
+                        ready: ready_tx,
+                    })
+                }
+            })?;
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(AudioError::PipeWire(err)),
+            Err(_) => return Err(AudioError::PipeWire("no response from PipeWire".into())),
+        }
+
+        let pipeline = CapturePipeline::new()?;
+        let meter = Arc::new(AudioMeter::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let worker = Worker {
+            pipeline,
+            mixer: Mixer::new(),
+            capture: capture_rx,
+            playback: playback_tx,
+            incoming,
+            session,
+            controls: controls.clone(),
+            meter: meter.clone(),
+            events: event_tx,
+            stats,
+            stop: stop.clone(),
+            playback_fill: INITIAL_PLAYBACK_FILL,
+            seen_underruns: 0,
+            transmitting: false,
+            deafened: false,
+        };
+        let worker = std::thread::Builder::new()
+            .name("brabbel-audio".into())
+            .spawn(move || worker.run())?;
+
+        Ok(Self {
+            controls,
+            meter,
+            events: event_rx,
+            stop,
+            quit_pipewire: quit_tx,
+            worker: Some(worker),
+            pipewire: Some(pipewire),
+        })
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.quit_pipewire.send(());
+        for handle in [self.worker.take(), self.pipewire.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct Worker {
+    pipeline: CapturePipeline,
+    mixer: Mixer,
+    capture: Consumer<f32>,
+    playback: Producer<f32>,
+    incoming: crossbeam_channel::Receiver<IncomingAudio>,
+    session: SessionHandle,
+    controls: Arc<AudioControls>,
+    meter: Arc<AudioMeter>,
+    events: crossbeam_channel::Sender<AudioEvent>,
+    stats: Arc<BackendStats>,
+    stop: Arc<AtomicBool>,
+    playback_fill: usize,
+    seen_underruns: u32,
+    transmitting: bool,
+    deafened: bool,
+}
+
+impl Worker {
+    fn run(mut self) {
+        let mut frame = [0.0f32; FRAME];
+        let mut out = [0.0f32; FRAME];
+        let mut changes = Vec::new();
+        while !self.stop.load(Ordering::Relaxed) {
+            self.process_capture(&mut frame);
+            self.process_playback(&mut out, &mut changes);
+            for change in changes.drain(..) {
+                let _ = self.events.send(AudioEvent::Talking(change));
+            }
+            std::thread::sleep(WORKER_PERIOD);
+        }
+        if self.transmitting {
+            let _ = self.events.send(AudioEvent::Transmitting(false));
+        }
+    }
+
+    fn process_capture(&mut self, frame: &mut [f32; FRAME]) {
+        while self.capture.slots() >= FRAME {
+            let Ok(chunk) = self.capture.read_chunk(FRAME) else {
+                break;
+            };
+            let (a, b) = chunk.as_slices();
+            frame[..a.len()].copy_from_slice(a);
+            frame[a.len()..].copy_from_slice(b);
+            chunk.commit_all();
+
+            let result = self
+                .pipeline
+                .process(frame, &self.controls.capture_settings());
+            self.meter
+                .level_db
+                .store(result.level_db.to_bits(), Ordering::Relaxed);
+            self.meter
+                .transmitting
+                .store(result.transmitting, Ordering::Relaxed);
+            if result.transmitting != self.transmitting {
+                self.transmitting = result.transmitting;
+                let _ = self
+                    .events
+                    .send(AudioEvent::Transmitting(result.transmitting));
+            }
+            if let Some(packet) = result.packet {
+                self.session.send_audio(packet);
+            }
+        }
+    }
+
+    fn process_playback(&mut self, out: &mut [f32; FRAME], changes: &mut Vec<TalkingChange>) {
+        let deafened = self.controls.deafened.load(Ordering::Relaxed);
+        if deafened != self.deafened {
+            self.deafened = deafened;
+            if deafened {
+                self.mixer.clear(changes);
+            }
+        }
+        while let Ok(packet) = self.incoming.try_recv() {
+            if !self.deafened {
+                self.mixer.push(packet);
+            }
+        }
+
+        let underruns = self.stats.underruns.load(Ordering::Relaxed);
+        if underruns != self.seen_underruns {
+            self.seen_underruns = underruns;
+            if self.playback_fill < MAX_PLAYBACK_FILL {
+                self.playback_fill += FRAME;
+                tracing::debug!(
+                    "playback underrun, buffering {} samples",
+                    self.playback_fill
+                );
+            }
+        }
+
+        while PLAYBACK_CAPACITY - self.playback.slots() < self.playback_fill {
+            self.mixer.mix(out, changes);
+            match self.playback.write_chunk_uninit(FRAME) {
+                Ok(chunk) => {
+                    chunk.fill_from_iter(out.iter().copied());
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}

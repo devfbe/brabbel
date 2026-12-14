@@ -8,3 +8,16 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+brabbel-protocol = { version = "0.1.0", path = "../brabbel-protocol" }
+brabbel-session = { version = "0.1.0", path = "../brabbel-session" }
+bytes = "1.12.2"
+crossbeam-channel = "0.5.17"
+nnnoiseless = { version = "0.5.2", default-features = false }
+opus = "0.4.0"
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+rtrb = "0.4.1"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
