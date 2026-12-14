@@ -89,7 +89,7 @@ fn run_inner(parts: BackendParts) -> Result<(), pw::Error> {
             let size = data.chunk().size() as usize;
             let Some(bytes) = data.data() else { return };
             let end = (offset + size).min(bytes.len());
-            let samples = bytes[offset.min(end)..end].chunks_exact(SAMPLE_BYTES);
+            let (samples, _) = bytes[offset.min(end)..end].as_chunks::<SAMPLE_BYTES>();
             let wanted = samples.len();
             let free = producer.slots().min(wanted);
             if free < wanted {
@@ -98,7 +98,7 @@ fn run_inner(parts: BackendParts) -> Result<(), pw::Error> {
                     .fetch_add((wanted - free) as u32, Ordering::Relaxed);
             }
             if let Ok(chunk) = producer.write_chunk_uninit(free) {
-                chunk.fill_from_iter(samples.map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]])));
+                chunk.fill_from_iter(samples.iter().map(|s| f32::from_le_bytes(*s)));
             }
         })
         .register()?;
@@ -140,8 +140,13 @@ fn run_inner(parts: BackendParts) -> Result<(), pw::Error> {
             let mut written = 0;
             if let Ok(chunk) = consumer.read_chunk(available) {
                 let (a, b) = chunk.as_slices();
-                for (dst, s) in out.chunks_exact_mut(SAMPLE_BYTES).zip(a.iter().chain(b)) {
-                    dst.copy_from_slice(&s.to_le_bytes());
+                for (dst, s) in out
+                    .as_chunks_mut::<SAMPLE_BYTES>()
+                    .0
+                    .iter_mut()
+                    .zip(a.iter().chain(b))
+                {
+                    *dst = s.to_le_bytes();
                     written += 1;
                 }
                 chunk.commit_all();
