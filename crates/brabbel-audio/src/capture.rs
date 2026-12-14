@@ -1,4 +1,5 @@
-//! Capture side: noise suppression, voice activation (ADR 0009) and Opus encoding.
+//! Capture side: noise suppression, voice activation (ADR 0009) or
+//! push-to-talk (ADR 0011), and Opus encoding.
 
 use brabbel_protocol::{TARGET_NORMAL, TARGET_SERVER_LOOPBACK};
 use brabbel_session::OutgoingAudio;
@@ -11,9 +12,19 @@ use crate::{FRAME, SAMPLE_RATE, level_db};
 const FRAMES_PER_PACKET: usize = 2;
 /// Keep transmitting this many frames after the last voiced one.
 const HOLD_FRAMES: u32 = 25;
+/// Keep transmitting this many frames after the push-to-talk key is released.
+const RELEASE_FRAMES: u32 = 5;
 const BITRATE: i32 = 48_000;
 /// RNNoise works on 16-bit sample values.
 const PCM_SCALE: f32 = 32_768.0;
+
+/// What decides when the microphone is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TransmitMode {
+    #[default]
+    VoiceActivation,
+    PushToTalk,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureSettings {
@@ -24,6 +35,9 @@ pub struct CaptureSettings {
     pub threshold_db: f32,
     /// Send to the server loopback target to hear oneself.
     pub loopback: bool,
+    pub mode: TransmitMode,
+    /// Whether the push-to-talk key or button is held.
+    pub talk_pressed: bool,
 }
 
 impl Default for CaptureSettings {
@@ -33,6 +47,8 @@ impl Default for CaptureSettings {
             noise_suppression: true,
             threshold_db: -50.0,
             loopback: false,
+            mode: TransmitMode::VoiceActivation,
+            talk_pressed: false,
         }
     }
 }
@@ -95,13 +111,20 @@ impl CapturePipeline {
         };
         let level = level_db(&self.denoised);
 
-        let voiced = !settings.muted && is_speech(level, voice_probability, settings.threshold_db);
+        let (voiced, hold) = match settings.mode {
+            TransmitMode::VoiceActivation => (
+                is_speech(level, voice_probability, settings.threshold_db),
+                HOLD_FRAMES,
+            ),
+            TransmitMode::PushToTalk => (settings.talk_pressed, RELEASE_FRAMES),
+        };
+        let voiced = !settings.muted && voiced;
+        let speak = !settings.muted && (voiced || self.hold > 0);
         if voiced {
-            self.hold = HOLD_FRAMES;
+            self.hold = hold;
         } else {
             self.hold = self.hold.saturating_sub(1);
         }
-        let speak = !settings.muted && (voiced || self.hold > 0);
 
         let target = if settings.loopback {
             TARGET_SERVER_LOOPBACK
@@ -251,6 +274,57 @@ mod tests {
         p.process(&tone(0.5, 0), &s);
         let pkt = p.process(&tone(0.5, FRAME), &s).packet.unwrap();
         assert_eq!(pkt.target, TARGET_SERVER_LOOPBACK);
+    }
+
+    fn push_to_talk(pressed: bool) -> CaptureSettings {
+        CaptureSettings {
+            mode: TransmitMode::PushToTalk,
+            talk_pressed: pressed,
+            ..settings()
+        }
+    }
+
+    #[test]
+    fn push_to_talk_ignores_the_level() {
+        let mut p = CapturePipeline::new().unwrap();
+        for i in 0..10 {
+            let r = p.process(&tone(0.5, i * FRAME), &push_to_talk(false));
+            assert!(r.packet.is_none() && !r.transmitting);
+        }
+        // Silence is sent while the key is held.
+        let r = p.process(&[0.0; FRAME], &push_to_talk(true));
+        assert!(r.transmitting);
+        assert!(
+            p.process(&[0.0; FRAME], &push_to_talk(true))
+                .packet
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn push_to_talk_stops_shortly_after_release() {
+        let mut p = CapturePipeline::new().unwrap();
+        for i in 0..4 {
+            p.process(&tone(0.5, i * FRAME), &push_to_talk(true));
+        }
+        let mut released = Vec::new();
+        for i in 0..RELEASE_FRAMES + 3 {
+            released.push(p.process(&tone(0.5, i as usize * FRAME), &push_to_talk(false)));
+        }
+        let stop = released.iter().position(|r| !r.transmitting).unwrap();
+        assert_eq!(stop, RELEASE_FRAMES as usize);
+        assert!(released[stop].packet.as_ref().unwrap().terminator);
+        assert!(released[stop + 1..].iter().all(|r| r.packet.is_none()));
+    }
+
+    #[test]
+    fn mute_overrides_push_to_talk() {
+        let mut p = CapturePipeline::new().unwrap();
+        let s = CaptureSettings {
+            muted: true,
+            ..push_to_talk(true)
+        };
+        assert!(!p.process(&tone(0.5, 0), &s).transmitting);
     }
 
     #[test]

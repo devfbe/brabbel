@@ -10,7 +10,9 @@ use pipewire as pw;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::backend::{self, BackendParts, BackendStats};
-use crate::{CapturePipeline, CaptureSettings, FRAME, Mixer, SAMPLE_RATE, TalkingChange};
+use crate::{
+    CapturePipeline, CaptureSettings, FRAME, Mixer, SAMPLE_RATE, TalkingChange, TransmitMode,
+};
 
 const CAPTURE_CAPACITY: usize = SAMPLE_RATE as usize; // 1 s
 const PLAYBACK_CAPACITY: usize = SAMPLE_RATE as usize / 2; // 0.5 s
@@ -37,6 +39,8 @@ pub struct AudioControls {
     noise_suppression: AtomicBool,
     loopback: AtomicBool,
     threshold_db: AtomicU32,
+    push_to_talk: AtomicBool,
+    talk_pressed: AtomicBool,
 }
 
 impl Default for AudioControls {
@@ -48,6 +52,8 @@ impl Default for AudioControls {
             noise_suppression: AtomicBool::new(defaults.noise_suppression),
             loopback: AtomicBool::new(defaults.loopback),
             threshold_db: AtomicU32::new(defaults.threshold_db.to_bits()),
+            push_to_talk: AtomicBool::new(defaults.mode == TransmitMode::PushToTalk),
+            talk_pressed: AtomicBool::new(false),
         }
     }
 }
@@ -71,6 +77,14 @@ impl AudioControls {
     pub fn threshold_db(&self) -> f32 {
         f32::from_bits(self.threshold_db.load(Ordering::Relaxed))
     }
+    pub fn set_transmit_mode(&self, mode: TransmitMode) {
+        self.push_to_talk
+            .store(mode == TransmitMode::PushToTalk, Ordering::Relaxed);
+    }
+    /// Whether the push-to-talk key or button is held.
+    pub fn set_talk_pressed(&self, pressed: bool) {
+        self.talk_pressed.store(pressed, Ordering::Relaxed);
+    }
 
     fn capture_settings(&self) -> CaptureSettings {
         CaptureSettings {
@@ -78,6 +92,12 @@ impl AudioControls {
             noise_suppression: self.noise_suppression.load(Ordering::Relaxed),
             threshold_db: self.threshold_db(),
             loopback: self.loopback.load(Ordering::Relaxed),
+            mode: if self.push_to_talk.load(Ordering::Relaxed) {
+                TransmitMode::PushToTalk
+            } else {
+                TransmitMode::VoiceActivation
+            },
+            talk_pressed: self.talk_pressed.load(Ordering::Relaxed),
         }
     }
 }

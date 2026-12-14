@@ -1,4 +1,5 @@
-//! Audio for brabbel: capture → noise suppression → voice activation → Opus,
+//! Audio for brabbel: capture → noise suppression → voice activation or
+//! push-to-talk → Opus,
 //! and Opus → per-speaker jitter buffer → mixer → playback (ADR 0005, 0006).
 //!
 //! The DSP parts ([`CapturePipeline`], [`Mixer`]) are plain synchronous code
@@ -10,7 +11,7 @@ mod capture;
 mod engine;
 mod playback;
 
-pub use capture::{CapturePipeline, CaptureSettings, FrameResult};
+pub use capture::{CapturePipeline, CaptureSettings, FrameResult, TransmitMode};
 pub use engine::{AudioControls, AudioEngine, AudioError, AudioEvent, AudioMeter};
 pub use playback::{Mixer, TalkingChange};
 
