@@ -302,6 +302,7 @@ impl App {
     // Connection lifecycle
 
     fn connect(self: &Rc<Self>, index: usize, password: Option<String>) {
+        tracing::debug!(index, "connecting");
         let Some(entry) = self.config.borrow().servers.get(index).cloned() else {
             return;
         };
@@ -370,6 +371,7 @@ impl App {
     }
 
     fn on_event(self: &Rc<Self>, event: Event) {
+        tracing::debug!(?event, "session event");
         match event {
             Event::Connected {
                 own_session,
