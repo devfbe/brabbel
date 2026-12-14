@@ -29,3 +29,22 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[package.metadata.deb]
+maintainer = "Felix Becker <felix+git@becker.koeln>"
+copyright = "2026 Felix Becker"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+brabbel is a Mumble client for the Linux desktop. It connects to Mumble \
+servers 1.5 and newer, uses PipeWire for audio and has a GTK4/libadwaita \
+interface."""
+depends = "$auto"
+section = "sound"
+priority = "optional"
+assets = [
+    ["target/release/brabbel", "usr/bin/", "755"],
+    ["../../data/io.github.devfbe.Brabbel.desktop", "usr/share/applications/", "644"],
+    ["../../data/io.github.devfbe.Brabbel.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/icons/hicolor/**/*", "usr/share/icons/hicolor/", "644"],
+]
+
