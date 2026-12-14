@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Runs in the flake's dev shell, so the toolchain, clippy lints and the
+  # mumble-server for the integration tests match local development.
+  check:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock') }}
+          restore-keys: check-${{ runner.os }}-
+      - run: nix develop -c cargo fmt --all --check
+      - run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: nix develop -c cargo test --workspace --locked
+
+  deb:
+    name: Debian package
+    runs-on: ubuntu-latest
+    container: docker.io/library/debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends \
+            ca-certificates curl gcc libc6-dev pkg-config clang libclang-dev cmake dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev
+        env:
+          DEBIAN_FRONTEND: noninteractive
+      - uses: actions/checkout@v7
+      - &rustup
+        name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked cargo-deb@3.8.0
+      - run: cargo deb -p brabbel --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: RPM package
+    runs-on: ubuntu-latest
+    container: docker.io/library/fedora:45
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y -q gcc pkgconf-pkg-config clang-devel cmake rpm-build \
+            gtk4-devel libadwaita-devel pipewire-devel
+      - uses: actions/checkout@v7
+      - *rustup
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked cargo-generate-rpm@0.21.1
+      - run: cargo build --release --locked -p brabbel
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+      - run: cargo generate-rpm -p crates/brabbel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm
+          path: target/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak bundle
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      # The container already has python3 with aiohttp and tomlkit.
+      - name: Generate offline cargo sources
+        run: |
+          curl -sSfL -o /tmp/flatpak-cargo-generator.py \
+            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/${FCG_REV}/cargo/flatpak-cargo-generator.py"
+          python3 /tmp/flatpak-cargo-generator.py Cargo.lock -o build-aux/flatpak/cargo-sources.json
+        env:
+          FCG_REV: 41c20aa10819cdb2a4f3ca171758a96d1955c018
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: build-aux/flatpak/io.github.devfbe.Brabbel.yml
+          bundle: brabbel-x86_64.flatpak
+          artifact-name: flatpak
+          # The action appends the arch and restores by the prefix flatpak-builder-x86_64.
+          cache-key: flatpak-builder-x86_64-${{ hashFiles('build-aux/flatpak/*.yml', 'Cargo.lock') }}
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, deb, rpm, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
