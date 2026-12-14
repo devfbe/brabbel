@@ -8,6 +8,9 @@ use adw::prelude::*;
 use brabbel_session::{Channel, ServerModel, TreeEntry, User};
 use gtk::glib;
 
+use super::push_to_talk::ShortcutState;
+use crate::store::AudioSettings;
+
 /// Indentation per tree level in pixels.
 const INDENT: i32 = 18;
 /// Mapping from the sensitivity slider (dB) to the level bar (0..1).
@@ -23,6 +26,10 @@ pub enum SessionAction {
     SetThreshold(f32),
     SetNoiseSuppression(bool),
     SetLoopback(bool),
+    SetPushToTalk(bool),
+    /// The on-screen talk button was pressed or released.
+    TalkPressed(bool),
+    ConfigureShortcut,
     Disconnect,
 }
 
@@ -36,12 +43,10 @@ pub struct SessionPage {
     chat_scroll: gtk::ScrolledWindow,
     entry: gtk::Entry,
     level: gtk::LevelBar,
-    settings_level: gtk::LevelBar,
+    talk: gtk::Button,
     mute: gtk::ToggleButton,
     deaf: gtk::ToggleButton,
-    threshold: gtk::Scale,
-    noise_suppression: adw::SwitchRow,
-    loopback: adw::SwitchRow,
+    audio: AudioSettingsView,
     /// Status icons of user rows, for in-place talking updates.
     user_icons: RefCell<HashMap<u32, gtk::Image>>,
     /// Suppresses action callbacks while the page updates its own widgets.
@@ -93,9 +98,15 @@ impl SessionPage {
             .css_classes(["flat", "circular"])
             .build();
 
-        let (settings_box, threshold, settings_level, noise_suppression, loopback) =
-            audio_settings();
-        let popover = gtk::Popover::builder().child(&settings_box).build();
+        let talk = gtk::Button::builder()
+            .icon_name("audio-input-microphone-symbolic")
+            .tooltip_text("Hold to Talk")
+            .css_classes(["circular", "talk-button"])
+            .visible(false)
+            .build();
+
+        let audio = AudioSettingsView::new();
+        let popover = gtk::Popover::builder().child(&audio.content).build();
         let settings = gtk::MenuButton::builder()
             .icon_name("emblem-system-symbolic")
             .tooltip_text("Audio Settings")
@@ -109,6 +120,7 @@ impl SessionPage {
             .spacing(6)
             .css_classes(["voice-bar"])
             .build();
+        voice_bar.append(&talk);
         voice_bar.append(&level);
         voice_bar.append(&mute);
         voice_bar.append(&deaf);
@@ -201,12 +213,10 @@ impl SessionPage {
             chat_scroll,
             entry,
             level,
-            settings_level,
+            talk,
             mute,
             deaf,
-            threshold,
-            noise_suppression,
-            loopback,
+            audio,
             user_icons: RefCell::new(HashMap::new()),
             updating,
         });
@@ -270,20 +280,59 @@ impl SessionPage {
         }
 
         let action = on_action.clone();
-        self.threshold.connect_value_changed(move |scale| {
-            action(SessionAction::SetThreshold(scale.value() as f32));
+        let updating = self.updating.clone();
+        self.audio.threshold.connect_value_changed(move |scale| {
+            if !updating.get() {
+                action(SessionAction::SetThreshold(scale.value() as f32));
+            }
         });
         let action = on_action.clone();
-        self.noise_suppression.connect_active_notify(move |row| {
-            action(SessionAction::SetNoiseSuppression(row.is_active()))
+        let updating = self.updating.clone();
+        self.audio
+            .noise_suppression
+            .connect_active_notify(move |row| {
+                if !updating.get() {
+                    action(SessionAction::SetNoiseSuppression(row.is_active()));
+                }
+            });
+        let action = on_action.clone();
+        let updating = self.updating.clone();
+        self.audio.loopback.connect_active_notify(move |row| {
+            if !updating.get() {
+                action(SessionAction::SetLoopback(row.is_active()));
+            }
         });
+
+        let action = on_action.clone();
+        let updating = self.updating.clone();
+        let (talk, stack) = (self.talk.clone(), self.audio.mode_stack.clone());
+        self.audio.push_to_talk.connect_toggled(move |button| {
+            let on = button.is_active();
+            show_mode(&talk, &stack, on);
+            if !updating.get() {
+                action(SessionAction::SetPushToTalk(on));
+            }
+        });
+        let action = on_action.clone();
+        self.audio
+            .change_shortcut
+            .connect_clicked(move |_| action(SessionAction::ConfigureShortcut));
+
+        // Hold to talk: a click gesture sees press and release, a button's
+        // clicked signal only the release.
+        let gesture = gtk::GestureClick::new();
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let action = on_action.clone();
+        gesture.connect_pressed(move |_, _, _, _| action(SessionAction::TalkPressed(true)));
+        let action = on_action.clone();
+        gesture.connect_released(move |_, _, _, _| action(SessionAction::TalkPressed(false)));
         let action = on_action;
-        self.loopback
-            .connect_active_notify(move |row| action(SessionAction::SetLoopback(row.is_active())));
+        gesture.connect_cancel(move |_, _| action(SessionAction::TalkPressed(false)));
+        self.talk.add_controller(gesture);
     }
 
     /// Resets the page for a new connection.
-    pub fn reset(&self, server_name: &str, threshold_db: f32, noise_suppression: bool) {
+    pub fn reset(&self, server_name: &str, audio: &AudioSettings) {
         self.page.set_title(server_name);
         self.title.set_title(server_name);
         self.title.set_subtitle("Connecting…");
@@ -291,9 +340,17 @@ impl SessionPage {
         self.tree.remove_all();
         self.user_icons.borrow_mut().clear();
         self.entry.set_text("");
-        self.threshold.set_value(f64::from(threshold_db));
-        self.noise_suppression.set_active(noise_suppression);
-        self.loopback.set_active(false);
+        self.updating.set(true);
+        self.audio
+            .threshold
+            .set_value(f64::from(audio.threshold_db));
+        self.audio
+            .noise_suppression
+            .set_active(audio.noise_suppression);
+        self.audio.loopback.set_active(false);
+        self.updating.set(false);
+        self.set_push_to_talk(audio.push_to_talk);
+        self.set_talk_active(false);
         self.set_self_state(false, false);
         self.set_level(-96.0);
         self.set_transmitting(false);
@@ -329,17 +386,56 @@ impl SessionPage {
     pub fn set_level(&self, level_db: f32) {
         let value = meter_value(f64::from(level_db));
         self.level.set_value(value);
-        self.settings_level.set_value(value);
+        self.audio.level.set_value(value);
     }
 
     pub fn set_transmitting(&self, transmitting: bool) {
-        for bar in [&self.level, &self.settings_level] {
+        for bar in [&self.level, &self.audio.level] {
             if transmitting {
                 bar.add_css_class("transmitting");
             } else {
                 bar.remove_css_class("transmitting");
             }
         }
+    }
+
+    pub fn set_push_to_talk(&self, on: bool) {
+        self.updating.set(true);
+        self.audio.push_to_talk.set_active(on);
+        self.audio.voice_activation.set_active(!on);
+        self.updating.set(false);
+        show_mode(&self.talk, &self.audio.mode_stack, on);
+    }
+
+    /// Highlights the talk button while the shortcut or the button is held.
+    pub fn set_talk_active(&self, active: bool) {
+        if active {
+            self.talk.add_css_class("active");
+        } else {
+            self.talk.remove_css_class("active");
+        }
+    }
+
+    pub fn set_shortcut_state(&self, state: &ShortcutState) {
+        let (subtitle, configurable) = match state {
+            ShortcutState::Connecting => ("Waiting for the desktop…".to_string(), false),
+            ShortcutState::Bound {
+                trigger: Some(trigger),
+                configurable,
+            } => (trigger.clone(), *configurable),
+            ShortcutState::Bound {
+                trigger: None,
+                configurable,
+            } => ("No key assigned yet".to_string(), *configurable),
+            ShortcutState::Unavailable => (
+                "Not supported by this desktop. Hold the talk button instead.".to_string(),
+                false,
+            ),
+        };
+        self.audio
+            .shortcut
+            .set_subtitle(&glib::markup_escape_text(&subtitle));
+        self.audio.change_shortcut.set_visible(configurable);
     }
 
     pub fn set_talking(&self, session: u32, talking: bool) {
@@ -552,72 +648,156 @@ fn meter_value(db: f64) -> f64 {
     ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
 }
 
+fn show_mode(talk: &gtk::Button, stack: &gtk::Stack, push_to_talk: bool) {
+    talk.set_visible(push_to_talk);
+    stack.set_visible_child_name(if push_to_talk {
+        "push-to-talk"
+    } else {
+        "voice-activation"
+    });
+}
+
 /// The audio settings popover content.
-fn audio_settings() -> (
-    gtk::Box,
-    gtk::Scale,
-    gtk::LevelBar,
-    adw::SwitchRow,
-    adw::SwitchRow,
-) {
-    let heading = gtk::Label::builder()
-        .label("Voice Activation")
-        .xalign(0.0)
-        .css_classes(["heading"])
-        .build();
-    let explanation = gtk::Label::builder()
-        .label("The bar turns green while others can hear you. Move the slider just above the level of background noise.")
+struct AudioSettingsView {
+    content: gtk::Box,
+    voice_activation: gtk::ToggleButton,
+    push_to_talk: gtk::ToggleButton,
+    mode_stack: gtk::Stack,
+    level: gtk::LevelBar,
+    threshold: gtk::Scale,
+    shortcut: adw::ActionRow,
+    change_shortcut: gtk::Button,
+    noise_suppression: adw::SwitchRow,
+    loopback: adw::SwitchRow,
+}
+
+impl AudioSettingsView {
+    fn new() -> Self {
+        let voice_activation = gtk::ToggleButton::builder()
+            .label("Voice Activation")
+            .active(true)
+            .build();
+        let push_to_talk = gtk::ToggleButton::builder()
+            .label("Push to Talk")
+            .group(&voice_activation)
+            .build();
+        let modes = gtk::Box::builder()
+            .homogeneous(true)
+            .css_classes(["linked"])
+            .build();
+        modes.append(&voice_activation);
+        modes.append(&push_to_talk);
+
+        let mode_stack = gtk::Stack::builder()
+            .vhomogeneous(false)
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .build();
+
+        // Voice activation: level meter and sensitivity.
+        let explanation = caption(
+            "The bar turns green while others can hear you. Move the slider just above the level of background noise.",
+        );
+        let level = gtk::LevelBar::builder()
+            .min_value(0.0)
+            .max_value(1.0)
+            .css_classes(["voice-level"])
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        for name in ["low", "high", "full"] {
+            level.remove_offset_value(Some(name));
+        }
+        let threshold =
+            gtk::Scale::with_range(gtk::Orientation::Horizontal, METER_FLOOR_DB, 0.0, 1.0);
+        threshold.set_draw_value(false);
+        threshold.set_tooltip_text(Some("Sensitivity"));
+        threshold.add_mark(-60.0, gtk::PositionType::Bottom, Some("Sensitive"));
+        threshold.add_mark(-30.0, gtk::PositionType::Bottom, Some("Loud only"));
+        let voice = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        voice.append(&explanation);
+        voice.append(&level);
+        voice.append(&threshold);
+        mode_stack.add_named(&voice, Some("voice-activation"));
+
+        // Push to talk: the global shortcut.
+        let change_shortcut = gtk::Button::builder()
+            .label("Change…")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let shortcut = adw::ActionRow::builder()
+            .title("Shortcut")
+            .subtitle("Waiting for the desktop…")
+            .build();
+        shortcut.add_suffix(&change_shortcut);
+        let shortcut_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        shortcut_list.append(&shortcut);
+        let ptt = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        ptt.append(&caption(
+            "Others hear you while you hold the shortcut, also when brabbel is in the background, or the talk button next to the level meter.",
+        ));
+        ptt.append(&shortcut_list);
+        mode_stack.add_named(&ptt, Some("push-to-talk"));
+
+        let noise_suppression = adw::SwitchRow::builder()
+            .title("Noise Suppression")
+            .active(true)
+            .build();
+        let loopback = adw::SwitchRow::builder()
+            .title("Hear Yourself")
+            .subtitle("The server echoes your voice back")
+            .build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        list.append(&noise_suppression);
+        list.append(&loopback);
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .width_request(340)
+            .build();
+        content.append(&modes);
+        content.append(&mode_stack);
+        content.append(&list);
+        Self {
+            content,
+            voice_activation,
+            push_to_talk,
+            mode_stack,
+            level,
+            threshold,
+            shortcut,
+            change_shortcut,
+            noise_suppression,
+            loopback,
+        }
+    }
+}
+
+fn caption(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
         .xalign(0.0)
         .wrap(true)
-        .max_width_chars(36)
+        .max_width_chars(38)
         .css_classes(["dim-label", "caption"])
-        .build();
-    let level = gtk::LevelBar::builder()
-        .min_value(0.0)
-        .max_value(1.0)
-        .css_classes(["voice-level"])
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    for name in ["low", "high", "full"] {
-        level.remove_offset_value(Some(name));
-    }
-    let threshold = gtk::Scale::with_range(gtk::Orientation::Horizontal, METER_FLOOR_DB, 0.0, 1.0);
-    threshold.set_draw_value(false);
-    threshold.set_tooltip_text(Some("Sensitivity"));
-    threshold.add_mark(-60.0, gtk::PositionType::Bottom, Some("Sensitive"));
-    threshold.add_mark(-30.0, gtk::PositionType::Bottom, Some("Loud only"));
-
-    let noise_suppression = adw::SwitchRow::builder()
-        .title("Noise Suppression")
-        .active(true)
-        .build();
-    let loopback = adw::SwitchRow::builder()
-        .title("Hear Yourself")
-        .subtitle("The server echoes your voice back")
-        .build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    list.append(&noise_suppression);
-    list.append(&loopback);
-
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .width_request(320)
-        .build();
-    content.append(&heading);
-    content.append(&explanation);
-    content.append(&level);
-    content.append(&threshold);
-    content.append(&list);
-    (content, threshold, level, noise_suppression, loopback)
+        .build()
 }
 
 #[cfg(test)]

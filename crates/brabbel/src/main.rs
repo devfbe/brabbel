@@ -7,7 +7,7 @@ mod ui;
 use adw::prelude::*;
 use gtk::glib;
 
-const APP_ID: &str = "io.github.devfbe.Brabbel";
+pub const APP_ID: &str = "io.github.devfbe.Brabbel";
 
 fn main() -> glib::ExitCode {
     tracing_subscriber::fmt()

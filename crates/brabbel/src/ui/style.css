@@ -63,3 +63,9 @@ levelbar.voice-level block.empty {
 .fingerprint {
   font-family: monospace;
 }
+
+/* Hold-to-talk button: green while the shortcut or the button is held. */
+button.talk-button.active {
+  background-color: @success_color;
+  color: white;
+}

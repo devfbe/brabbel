@@ -2,6 +2,7 @@
 //! the audio engine and the widgets (ADR 0010).
 
 mod dialogs;
+mod push_to_talk;
 mod server_list;
 mod session;
 
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use brabbel_audio::{AudioControls, AudioEngine, AudioEvent};
+use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
     SessionHandle,
@@ -21,6 +22,7 @@ use gtk::{gio, glib};
 
 use crate::html::to_plain_text;
 use crate::store::{Config, ServerEntry, Store};
+use push_to_talk::{PortalEvent, PushToTalkPortal};
 use server_list::{ServerAction, ServerListPage};
 use session::{SessionAction, SessionPage};
 
@@ -76,6 +78,8 @@ pub struct App {
     identity: Option<Identity>,
     runtime: tokio::runtime::Handle,
     controls: Arc<AudioControls>,
+    /// Bound on first use of push-to-talk, then kept for the app's lifetime.
+    push_to_talk: RefCell<Option<PushToTalkPortal>>,
     conn: RefCell<Option<Connection>>,
     generation: Cell<u64>,
     save_pending: Cell<bool>,
@@ -87,6 +91,7 @@ impl App {
         let controls = Arc::new(AudioControls::default());
         controls.set_threshold_db(config.audio.threshold_db);
         controls.set_noise_suppression(config.audio.noise_suppression);
+        controls.set_transmit_mode(transmit_mode(config.audio.push_to_talk));
         let identity = match store.load_or_create_identity() {
             Ok(identity) => Some(identity),
             Err(err) => {
@@ -135,6 +140,7 @@ impl App {
                 identity,
                 runtime,
                 controls,
+                push_to_talk: RefCell::new(None),
                 conn: RefCell::new(None),
                 generation: Cell::new(0),
                 save_pending: Cell::new(false),
@@ -144,8 +150,11 @@ impl App {
         this
     }
 
-    pub fn present(&self) {
+    pub fn present(self: &Rc<Self>) {
         self.window.present();
+        if self.config.borrow().audio.push_to_talk {
+            self.start_push_to_talk();
+        }
         if self.identity.is_none() {
             self.toast("Could not load or create your certificate; connecting without one");
         }
@@ -321,8 +330,7 @@ impl App {
         self.controls.set_deafened(false);
         self.controls.set_loopback(false);
         let audio = self.config.borrow().audio.clone();
-        self.session
-            .reset(&entry.name, audio.threshold_db, audio.noise_suppression);
+        self.session.reset(&entry.name, &audio);
         self.servers.borrow().set_connecting(Some(index));
 
         *self.conn.borrow_mut() = Some(Connection {
@@ -647,8 +655,55 @@ impl App {
                 self.save_config_later();
             }
             SessionAction::SetLoopback(on) => self.controls.set_loopback(on),
+            SessionAction::SetPushToTalk(on) => {
+                self.controls.set_transmit_mode(transmit_mode(on));
+                self.set_talk_pressed(false);
+                self.config.borrow_mut().audio.push_to_talk = on;
+                self.save_config_later();
+                if on {
+                    self.start_push_to_talk();
+                }
+            }
+            SessionAction::TalkPressed(pressed) => self.set_talk_pressed(pressed),
+            SessionAction::ConfigureShortcut => {
+                if let Some(portal) = self.push_to_talk.borrow().as_ref() {
+                    portal.configure();
+                }
+            }
             SessionAction::Disconnect => self.disconnect(),
         }
+    }
+
+    // Push-to-talk
+
+    fn start_push_to_talk(self: &Rc<Self>) {
+        if self.push_to_talk.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let portal =
+            PushToTalkPortal::start(self.window.upcast_ref(), crate::APP_ID, move |event| {
+                if let Some(app) = weak.upgrade() {
+                    app.on_portal_event(event);
+                }
+            });
+        *self.push_to_talk.borrow_mut() = Some(portal);
+    }
+
+    fn on_portal_event(&self, event: PortalEvent) {
+        match event {
+            PortalEvent::State(state) => self.session.set_shortcut_state(&state),
+            PortalEvent::Pressed(pressed) => {
+                if self.config.borrow().audio.push_to_talk {
+                    self.set_talk_pressed(pressed);
+                }
+            }
+        }
+    }
+
+    fn set_talk_pressed(&self, pressed: bool) {
+        self.controls.set_talk_pressed(pressed);
+        self.session.set_talk_active(pressed);
     }
 
     fn send(&self, command: Command) {
@@ -687,5 +742,13 @@ impl App {
             self.session
                 .rebuild_tree(&conn.model, conn.own, &conn.talking);
         }
+    }
+}
+
+fn transmit_mode(push_to_talk: bool) -> TransmitMode {
+    if push_to_talk {
+        TransmitMode::PushToTalk
+    } else {
+        TransmitMode::VoiceActivation
     }
 }

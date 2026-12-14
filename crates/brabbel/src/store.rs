@@ -30,6 +30,8 @@ impl ServerEntry {
 pub struct AudioSettings {
     pub threshold_db: f32,
     pub noise_suppression: bool,
+    /// Push-to-talk instead of voice activation (ADR 0011).
+    pub push_to_talk: bool,
 }
 
 impl Default for AudioSettings {
@@ -37,6 +39,7 @@ impl Default for AudioSettings {
         Self {
             threshold_db: -50.0,
             noise_suppression: true,
+            push_to_talk: false,
         }
     }
 }
@@ -222,10 +225,25 @@ mod tests {
             audio: AudioSettings {
                 threshold_db: -42.0,
                 noise_suppression: false,
+                push_to_talk: true,
             },
         };
         store.save_config(&config).unwrap();
         assert_eq!(store.load_config(), config);
+    }
+
+    #[test]
+    fn configs_from_before_push_to_talk_still_load() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        std::fs::write(
+            store.config_path(),
+            "[audio]\nthreshold_db = -40.0\nnoise_suppression = false\n",
+        )
+        .unwrap();
+        let audio = store.load_config().audio;
+        assert_eq!(audio.threshold_db, -40.0);
+        assert!(!audio.push_to_talk);
     }
 
     #[test]
