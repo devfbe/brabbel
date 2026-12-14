@@ -17,8 +17,8 @@ cargo run --release
 ```
 
 Without Nix you need Rust ≥ 1.85, `pkg-config`, `protoc`, `clang` (for
-bindgen) and the development files of GTK ≥ 4.14, libadwaita ≥ 1.5,
-PipeWire ≥ 0.3 and Opus.
+bindgen), `cmake` (libopus is built from source) and the development files
+of GTK ≥ 4.14, libadwaita ≥ 1.5 and PipeWire ≥ 0.3.49.
 
 ## Testing
 
