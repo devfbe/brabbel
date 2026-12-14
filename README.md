@@ -29,7 +29,13 @@ small and looks at home on a modern GNOME desktop.
   loss concealment per speaker
 - **Channel tree** with live talking indicators, mute and deafen state;
   click a channel to join it
-- **Text chat** in the current channel
+- **Chat** in the current channel and **private conversations** with
+  single users, each in its own tab
+- **Formatting and pictures** like the official client: received messages
+  show bold, italic, colours, links, lists and embedded pictures; typed
+  text understands `**bold**`, `*italic*`, `~~strikethrough~~` and
+  `` `code` ``, and pictures can be attached, pasted or dropped (they are
+  scaled to fit the server's limit)
 - **Certificates**: a client certificate is generated on first start, and
   server certificates are pinned on first use (trust on first use) with a
   clear warning when they change

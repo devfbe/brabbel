@@ -40,8 +40,9 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
 8. **Playback** of all speakers mixed, with a per-speaker jitter buffer and
    Opus packet loss concealment.
 9. **Noise suppression** (RNNoise class) enabled by default.
-10. **Text chat** in the current channel (send and receive, plain text with
-    basic HTML stripping).
+10. **Text chat** in the current channel and in private conversations with
+    single users, with formatting and embedded pictures like the official
+    client (extended after the first draft, which had plain text only).
 11. **PipeWire native audio**: the client shows up as its own capture and
     playback node, device choice is left to the desktop (pavucontrol,
     GNOME Settings, Helvum).
@@ -59,7 +60,7 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
   overlay, recording.
 - Server administration: ACL editor, ban list, user registration management,
   channel creation/editing.
-- Avatars (textures) and rich-text comments.
+- Avatars (textures) and user comments.
 
 ## Anti-goals
 
