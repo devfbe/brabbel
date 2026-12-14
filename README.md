@@ -62,6 +62,32 @@ mouth-to-ear latency and CPU use.
 
 ## Building and running
 
+### Packages
+
+Every [release](https://github.com/devfbe/brabbel/releases) has a Debian
+package, an RPM and a Flatpak bundle for x86_64. Builds of the latest
+`main` are attached to the [CI runs](https://github.com/devfbe/brabbel/actions)
+as artifacts.
+
+```sh
+# Debian 13 (trixie) and newer
+sudo apt install ./brabbel_0.1.0-1_amd64.deb
+
+# Fedora 45 and newer
+sudo dnf install ./brabbel-0.1.0-1.x86_64.rpm
+
+# Flatpak: the GNOME runtime comes from Flathub
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./brabbel-x86_64.flatpak
+flatpak run io.github.devfbe.Brabbel
+```
+
+The `.deb` is built on Debian 13 and the `.rpm` on Fedora 45 and depend on
+the GTK, libadwaita and PipeWire versions there, so they may not install on
+older releases. Use the Flatpak there.
+
+### From source
+
 With Nix (flakes enabled):
 
 ```sh
@@ -74,6 +100,27 @@ Without Nix you need Rust ≥ 1.92, `pkg-config`, `clang` (for
 bindgen), `cmake` (libopus is built from source) and the development files
 of GTK ≥ 4.16, libadwaita ≥ 1.6 and PipeWire ≥ 0.3.49.
 
+### Building the packages
+
+The packages are built by [`.github/workflows/ci.yml`](.github/workflows/ci.yml);
+the steps there also work locally. In short, from the repository root:
+
+```sh
+# .deb, with cargo-deb and dpkg-dev installed
+cargo deb -p brabbel
+
+# .rpm, with cargo-generate-rpm (and rpm-build for dependency detection)
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release -p brabbel
+cargo generate-rpm -p crates/brabbel
+
+# Flatpak: generate the offline cargo sources from Cargo.lock with
+# flatpak-cargo-generator (from flatpak-builder-tools), then build
+python3 flatpak-cargo-generator.py Cargo.lock -o build-aux/flatpak/cargo-sources.json
+flatpak-builder --user --install-deps-from=flathub --force-clean \
+  --repo=repo build-dir build-aux/flatpak/io.github.devfbe.Brabbel.yml
+flatpak build-bundle repo brabbel-x86_64.flatpak io.github.devfbe.Brabbel
+```
+
 ## Files
 
 | path | contents |
@@ -81,6 +128,9 @@ of GTK ≥ 4.16, libadwaita ≥ 1.6 and PipeWire ≥ 0.3.49.
 | `$XDG_CONFIG_HOME/brabbel/config.toml` | saved servers and audio settings |
 | `$XDG_DATA_HOME/brabbel/identity.pem` | your client certificate and key |
 | `$XDG_DATA_HOME/brabbel/known_servers.toml` | pinned server certificates |
+
+In the Flatpak, `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are
+`~/.var/app/io.github.devfbe.Brabbel/config` and `…/data`.
 
 Back up `identity.pem`: servers recognise registered users by this
 certificate.
