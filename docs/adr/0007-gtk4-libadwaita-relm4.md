@@ -1,6 +1,6 @@
 # ADR 0007: GTK4 and libadwaita through relm4
 
-- Status: Accepted
+- Status: Superseded by ADR 0010
 - Date: 2026-12-14
 
 ## Context
