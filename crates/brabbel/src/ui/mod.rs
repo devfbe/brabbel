@@ -662,8 +662,7 @@ impl App {
             return;
         };
         if let Some(engine) = &conn.engine {
-            self.session
-                .set_level(engine.meter.level_db(), self.controls.threshold_db());
+            self.session.set_level(engine.meter.level_db());
             for event in engine.events.try_iter() {
                 let (session, talking) = match event {
                     AudioEvent::Talking(change) => (Some(change.session), change.talking),

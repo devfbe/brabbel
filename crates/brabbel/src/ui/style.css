@@ -1,7 +1,6 @@
 /* Talking and transmitting indicators use the success colour like Mumble's
    green mouth, so they stay distinct from the accent colour of selections. */
-image.status.talking,
-image.status.transmitting {
+image.status.talking {
   color: @success_color;
   -gtk-icon-shadow: 0 0 6px alpha(@success_color, 0.6);
 }
@@ -35,12 +34,30 @@ image.status.muted {
   border-top: 1px solid alpha(currentColor, 0.1);
 }
 
+/* The level meter: grey while silent, green while transmitting. Styled
+   explicitly because the bar has no offsets and themes colour blocks by them. */
+levelbar.voice-level trough {
+  min-height: 6px;
+  padding: 0;
+  border-radius: 3px;
+  background-color: alpha(currentColor, 0.12);
+}
+
+levelbar.voice-level block {
+  min-height: 6px;
+  border-radius: 3px;
+}
+
 levelbar.voice-level block.filled {
+  background-color: alpha(currentColor, 0.45);
+}
+
+levelbar.voice-level.transmitting block.filled {
   background-color: @success_color;
 }
 
-levelbar.voice-level.below-threshold block.filled {
-  background-color: alpha(currentColor, 0.35);
+levelbar.voice-level block.empty {
+  background-color: transparent;
 }
 
 .fingerprint {

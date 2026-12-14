@@ -37,7 +37,6 @@ pub struct SessionPage {
     entry: gtk::Entry,
     level: gtk::LevelBar,
     settings_level: gtk::LevelBar,
-    transmit_icon: gtk::Image,
     mute: gtk::ToggleButton,
     deaf: gtk::ToggleButton,
     threshold: gtk::Scale,
@@ -72,11 +71,6 @@ impl SessionPage {
             .child(&tree)
             .build();
 
-        let transmit_icon = gtk::Image::builder()
-            .icon_name("audio-input-microphone-symbolic")
-            .css_classes(["status"])
-            .tooltip_text("Microphone")
-            .build();
         let level = gtk::LevelBar::builder()
             .min_value(0.0)
             .max_value(1.0)
@@ -115,7 +109,6 @@ impl SessionPage {
             .spacing(6)
             .css_classes(["voice-bar"])
             .build();
-        voice_bar.append(&transmit_icon);
         voice_bar.append(&level);
         voice_bar.append(&mute);
         voice_bar.append(&deaf);
@@ -209,7 +202,6 @@ impl SessionPage {
             entry,
             level,
             settings_level,
-            transmit_icon,
             mute,
             deaf,
             threshold,
@@ -303,7 +295,7 @@ impl SessionPage {
         self.noise_suppression.set_active(noise_suppression);
         self.loopback.set_active(false);
         self.set_self_state(false, false);
-        self.set_level(-96.0, threshold_db);
+        self.set_level(-96.0);
         self.set_transmitting(false);
     }
 
@@ -332,34 +324,21 @@ impl SessionPage {
         } else {
             "audio-headphones-symbolic"
         });
-        if muted || deafened {
-            self.transmit_icon.add_css_class("muted");
-            self.transmit_icon
-                .set_icon_name(Some("microphone-disabled-symbolic"));
-        } else {
-            self.transmit_icon.remove_css_class("muted");
-            self.transmit_icon
-                .set_icon_name(Some("audio-input-microphone-symbolic"));
-        }
     }
 
-    pub fn set_level(&self, level_db: f32, threshold_db: f32) {
+    pub fn set_level(&self, level_db: f32) {
         let value = meter_value(f64::from(level_db));
-        for bar in [&self.level, &self.settings_level] {
-            bar.set_value(value);
-            if level_db < threshold_db {
-                bar.add_css_class("below-threshold");
-            } else {
-                bar.remove_css_class("below-threshold");
-            }
-        }
+        self.level.set_value(value);
+        self.settings_level.set_value(value);
     }
 
     pub fn set_transmitting(&self, transmitting: bool) {
-        if transmitting {
-            self.transmit_icon.add_css_class("transmitting");
-        } else {
-            self.transmit_icon.remove_css_class("transmitting");
+        for bar in [&self.level, &self.settings_level] {
+            if transmitting {
+                bar.add_css_class("transmitting");
+            } else {
+                bar.remove_css_class("transmitting");
+            }
         }
     }
 
@@ -587,7 +566,7 @@ fn audio_settings() -> (
         .css_classes(["heading"])
         .build();
     let explanation = gtk::Label::builder()
-        .label("You are heard when the green bar passes the slider.")
+        .label("The bar turns green while others can hear you. Move the slider just above the level of background noise.")
         .xalign(0.0)
         .wrap(true)
         .max_width_chars(36)
