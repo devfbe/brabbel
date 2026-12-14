@@ -1,0 +1,234 @@
+//! Dialogs: add/edit server, trust certificate, password, about.
+
+use adw::prelude::*;
+use brabbel_session::Fingerprint;
+
+use crate::store::ServerEntry;
+
+const DEFAULT_PORT: u16 = 64738;
+
+/// Shows the add/edit server dialog and calls `on_save` with the result.
+pub fn server_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    existing: Option<&ServerEntry>,
+    on_save: impl Fn(ServerEntry) + 'static,
+) {
+    let dialog = adw::Dialog::builder()
+        .title(if existing.is_some() {
+            "Edit Server"
+        } else {
+            "Add Server"
+        })
+        .content_width(420)
+        .build();
+
+    let name = adw::EntryRow::builder().title("Name").build();
+    let host = adw::EntryRow::builder().title("Address").build();
+    let port = adw::SpinRow::with_range(1.0, 65535.0, 1.0);
+    port.set_title("Port");
+    port.set_value(f64::from(DEFAULT_PORT));
+    let username = adw::EntryRow::builder().title("Username").build();
+    if let Some(entry) = existing {
+        name.set_text(&entry.name);
+        host.set_text(&entry.host);
+        port.set_value(f64::from(entry.port));
+        username.set_text(&entry.username);
+    } else {
+        username.set_text(&gtk::glib::user_name().to_string_lossy());
+    }
+
+    let group = adw::PreferencesGroup::new();
+    group.add(&name);
+    group.add(&host);
+    group.add(&port);
+    group.add(&username);
+    let page = adw::PreferencesPage::new();
+    page.add(&group);
+
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::builder()
+        .label(if existing.is_some() { "Save" } else { "Add" })
+        .css_classes(["suggested-action"])
+        .build();
+    let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    header.pack_start(&cancel);
+    header.pack_end(&save);
+
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&page));
+    dialog.set_child(Some(&view));
+    dialog.set_default_widget(Some(&save));
+
+    let validate = {
+        let (host, username, save) = (host.clone(), username.clone(), save.clone());
+        move || {
+            save.set_sensitive(!host.text().trim().is_empty() && !username.text().trim().is_empty())
+        }
+    };
+    validate();
+    host.connect_changed({
+        let validate = validate.clone();
+        move |_| validate()
+    });
+    username.connect_changed(move |_| validate());
+
+    cancel.connect_clicked({
+        let dialog = dialog.clone();
+        move |_| {
+            dialog.close();
+        }
+    });
+    save.connect_clicked({
+        let dialog = dialog.clone();
+        move |_| {
+            let host_text = host.text().trim().to_string();
+            let name_text = name.text().trim().to_string();
+            on_save(ServerEntry {
+                name: if name_text.is_empty() {
+                    host_text.clone()
+                } else {
+                    name_text
+                },
+                host: host_text,
+                port: port.value() as u16,
+                username: username.text().trim().to_string(),
+            });
+            dialog.close();
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Formats a fingerprint as colon-separated hex pairs in lines of 16 bytes.
+pub fn format_fingerprint(fingerprint: &Fingerprint) -> String {
+    fingerprint
+        .chunks(16)
+        .map(|line| {
+            line.iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(":")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Asks whether to trust a server certificate.
+pub fn trust_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    server: &ServerEntry,
+    fingerprint: &Fingerprint,
+    changed: bool,
+    on_trust: impl Fn() + 'static,
+) {
+    let (heading, body) = if changed {
+        (
+            "Server Certificate Changed",
+            format!(
+                "The certificate of {} is different from the one you trusted before. \
+                 This can mean the server was reinstalled — or that someone is \
+                 intercepting the connection. Only continue if you know why it changed.",
+                server.host
+            ),
+        )
+    } else {
+        (
+            "Trust This Server?",
+            format!(
+                "{} uses a certificate that is not signed by a known authority. \
+                 This is normal for most Mumble servers. Compare the fingerprint \
+                 with the one the server admin gave you.",
+                server.host
+            ),
+        )
+    };
+    let fingerprint_label = gtk::Label::builder()
+        .label(format_fingerprint(fingerprint))
+        .selectable(true)
+        .css_classes(["fingerprint", "dim-label"])
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .extra_child(&fingerprint_label)
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("trust", "Trust and Connect")]);
+    dialog.set_response_appearance(
+        "trust",
+        if changed {
+            adw::ResponseAppearance::Destructive
+        } else {
+            adw::ResponseAppearance::Suggested
+        },
+    );
+    dialog.connect_response(None, move |_, response| {
+        if response == "trust" {
+            on_trust();
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Asks for a password after the server rejected the connection.
+pub fn password_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    message: &str,
+    on_password: impl Fn(String) + 'static,
+) {
+    let entry = adw::PasswordEntryRow::builder()
+        .title("Password")
+        .activates_default(true)
+        .build();
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.append(&entry);
+    let dialog = adw::AlertDialog::builder()
+        .heading("Password Required")
+        .body(message)
+        .extra_child(&list)
+        .close_response("cancel")
+        .default_response("connect")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("connect", "Connect")]);
+    dialog.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+    dialog.connect_response(None, move |_, response| {
+        if response == "connect" {
+            on_password(entry.text().to_string());
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+pub fn about_dialog(parent: &impl IsA<gtk::Widget>) {
+    adw::AboutDialog::builder()
+        .application_name("brabbel")
+        .application_icon("audio-input-microphone-symbolic")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("A Mumble client for the Linux desktop")
+        .developer_name("The brabbel contributors")
+        .build()
+        .present(Some(parent));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fingerprint_formatting() {
+        let mut fp = [0u8; 32];
+        fp[0] = 0xab;
+        fp[31] = 0x01;
+        let text = super::format_fingerprint(&fp);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("AB:00"));
+        assert!(lines[1].ends_with(":01"));
+    }
+}

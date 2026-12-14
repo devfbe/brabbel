@@ -1,0 +1,690 @@
+//! The application window and the controller that connects the session,
+//! the audio engine and the widgets (ADR 0010).
+
+mod dialogs;
+mod server_list;
+mod session;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use brabbel_audio::{AudioControls, AudioEngine, AudioEvent};
+use brabbel_session::{
+    Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
+    SessionHandle,
+};
+use gtk::{gio, glib};
+
+use crate::html::to_plain_text;
+use crate::store::{Config, ServerEntry, Store};
+use server_list::{ServerAction, ServerListPage};
+use session::{SessionAction, SessionPage};
+
+const METER_INTERVAL: Duration = Duration::from_millis(33);
+const SAVE_DELAY: Duration = Duration::from_secs(1);
+
+pub const STYLE: &str = include_str!("style.css");
+
+/// One server connection, from the first attempt to the disconnect.
+struct Connection {
+    index: usize,
+    entry: ServerEntry,
+    password: Option<String>,
+    handle: SessionHandle,
+    audio_in: crossbeam_channel::Receiver<IncomingAudio>,
+    engine: Option<AudioEngine>,
+    model: ServerModel,
+    own: Option<u32>,
+    talking: HashSet<u32>,
+    muted: bool,
+    deafened: bool,
+    udp: bool,
+    latency_ms: Option<f32>,
+    tree_dirty: bool,
+}
+
+impl Connection {
+    fn own_user(&self) -> Option<&brabbel_session::User> {
+        self.own.and_then(|s| self.model.users.get(&s))
+    }
+
+    fn own_channel(&self) -> Option<u32> {
+        self.own_user().map(|u| u.channel_id)
+    }
+
+    fn user_name(&self, session: u32) -> String {
+        self.model
+            .users
+            .get(&session)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| format!("User {session}"))
+    }
+}
+
+pub struct App {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    nav: adw::NavigationView,
+    servers: RefCell<ServerListPage>,
+    session: Rc<SessionPage>,
+    store: Store,
+    config: RefCell<Config>,
+    identity: Option<Identity>,
+    runtime: tokio::runtime::Handle,
+    controls: Arc<AudioControls>,
+    conn: RefCell<Option<Connection>>,
+    generation: Cell<u64>,
+    save_pending: Cell<bool>,
+}
+
+impl App {
+    pub fn new(app: &adw::Application, runtime: tokio::runtime::Handle, store: Store) -> Rc<Self> {
+        let config = store.load_config();
+        let controls = Arc::new(AudioControls::default());
+        controls.set_threshold_db(config.audio.threshold_db);
+        controls.set_noise_suppression(config.audio.noise_suppression);
+        let identity = match store.load_or_create_identity() {
+            Ok(identity) => Some(identity),
+            Err(err) => {
+                tracing::error!("no client certificate: {err}");
+                None
+            }
+        };
+
+        let this = Rc::new_cyclic(|weak: &Weak<App>| {
+            let session = SessionPage::new({
+                let weak = weak.clone();
+                move |action| {
+                    if let Some(app) = weak.upgrade() {
+                        app.on_session_action(action);
+                    }
+                }
+            });
+            let servers = ServerListPage::new();
+            let nav = adw::NavigationView::new();
+            nav.add(&servers.page);
+            let toasts = adw::ToastOverlay::new();
+            toasts.set_child(Some(&nav));
+            let window = adw::ApplicationWindow::builder()
+                .application(app)
+                .title("brabbel")
+                .default_width(1000)
+                .default_height(680)
+                .width_request(360)
+                .height_request(400)
+                .content(&toasts)
+                .build();
+            let breakpoint = adw::Breakpoint::new(
+                adw::BreakpointCondition::parse("max-width: 640sp").expect("valid condition"),
+            );
+            breakpoint.add_setter(&session.split, "collapsed", Some(&true.to_value()));
+            window.add_breakpoint(breakpoint);
+
+            App {
+                window,
+                toasts,
+                nav,
+                servers: RefCell::new(servers),
+                session,
+                store,
+                config: RefCell::new(config),
+                identity,
+                runtime,
+                controls,
+                conn: RefCell::new(None),
+                generation: Cell::new(0),
+                save_pending: Cell::new(false),
+            }
+        });
+        this.setup();
+        this
+    }
+
+    pub fn present(&self) {
+        self.window.present();
+        if self.identity.is_none() {
+            self.toast("Could not load or create your certificate; connecting without one");
+        }
+    }
+
+    fn setup(self: &Rc<Self>) {
+        let add = gio::SimpleAction::new("add-server", None);
+        let weak = Rc::downgrade(self);
+        add.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                app.add_server();
+            }
+        });
+        self.window.add_action(&add);
+
+        {
+            let servers = self.servers.borrow();
+            servers.add_button.set_action_name(Some("win.add-server"));
+            let window = self.window.clone();
+            servers
+                .about_button
+                .connect_clicked(move |_| dialogs::about_dialog(&window));
+        }
+        self.refresh_servers();
+
+        let weak = Rc::downgrade(self);
+        self.nav.connect_popped(move |_, page| {
+            if page.tag().as_deref() == Some("session")
+                && let Some(app) = weak.upgrade()
+            {
+                app.disconnect();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.disconnect();
+                app.save_config();
+            }
+            glib::Propagation::Proceed
+        });
+
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(METER_INTERVAL, move || match weak.upgrade() {
+            Some(app) => {
+                app.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+    }
+
+    fn toast(&self, text: &str) {
+        self.toasts.add_toast(adw::Toast::new(text));
+    }
+
+    // Server list
+
+    fn refresh_servers(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let servers = self.config.borrow().servers.clone();
+        self.servers
+            .borrow_mut()
+            .set_servers(&servers, move |action| {
+                if let Some(app) = weak.upgrade() {
+                    app.on_server_action(action);
+                }
+            });
+    }
+
+    fn add_server(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        dialogs::server_dialog(&self.window, None, move |entry| {
+            if let Some(app) = weak.upgrade() {
+                app.config.borrow_mut().servers.push(entry);
+                app.save_config();
+                app.refresh_servers();
+            }
+        });
+    }
+
+    fn on_server_action(self: &Rc<Self>, action: ServerAction) {
+        match action {
+            ServerAction::Connect(index) => self.connect(index, None),
+            ServerAction::Edit(index) => {
+                let Some(existing) = self.config.borrow().servers.get(index).cloned() else {
+                    return;
+                };
+                let weak = Rc::downgrade(self);
+                dialogs::server_dialog(&self.window, Some(&existing), move |entry| {
+                    if let Some(app) = weak.upgrade() {
+                        if let Some(slot) = app.config.borrow_mut().servers.get_mut(index) {
+                            *slot = entry;
+                        }
+                        app.save_config();
+                        app.refresh_servers();
+                    }
+                });
+            }
+            ServerAction::Remove(index) => {
+                let Some(entry) = self.config.borrow().servers.get(index).cloned() else {
+                    return;
+                };
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Remove Server?")
+                    .body(format!("“{}” will be removed from your list.", entry.name))
+                    .close_response("cancel")
+                    .default_response("cancel")
+                    .build();
+                dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+                dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                let weak = Rc::downgrade(self);
+                dialog.connect_response(None, move |_, response| {
+                    if response == "remove"
+                        && let Some(app) = weak.upgrade()
+                    {
+                        let mut config = app.config.borrow_mut();
+                        if config.servers.get(index) == Some(&entry) {
+                            config.servers.remove(index);
+                        }
+                        drop(config);
+                        app.save_config();
+                        app.refresh_servers();
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+        }
+    }
+
+    fn save_config(&self) {
+        self.save_pending.set(false);
+        if let Err(err) = self.store.save_config(&self.config.borrow()) {
+            tracing::error!("saving the configuration failed: {err}");
+            self.toast("Could not save settings");
+        }
+    }
+
+    fn save_config_later(self: &Rc<Self>) {
+        if self.save_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(SAVE_DELAY, move || {
+            if let Some(app) = weak.upgrade()
+                && app.save_pending.get()
+            {
+                app.save_config();
+            }
+        });
+    }
+
+    // Connection lifecycle
+
+    fn connect(self: &Rc<Self>, index: usize, password: Option<String>) {
+        let Some(entry) = self.config.borrow().servers.get(index).cloned() else {
+            return;
+        };
+        self.disconnect();
+
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+
+        let mut config = ConnectConfig::new(entry.host.clone(), entry.port, entry.username.clone());
+        config.password = password.clone();
+        config.identity = self.identity.clone();
+        config.pinned_fingerprint = self.store.pinned_fingerprint(&entry);
+        let session = brabbel_session::start(config, &self.runtime);
+
+        self.controls.set_muted(false);
+        self.controls.set_deafened(false);
+        self.controls.set_loopback(false);
+        let audio = self.config.borrow().audio.clone();
+        self.session
+            .reset(&entry.name, audio.threshold_db, audio.noise_suppression);
+        self.servers.borrow().set_connecting(Some(index));
+
+        *self.conn.borrow_mut() = Some(Connection {
+            index,
+            entry,
+            password,
+            handle: session.handle,
+            audio_in: session.audio,
+            engine: None,
+            model: ServerModel::default(),
+            own: None,
+            talking: HashSet::new(),
+            muted: false,
+            deafened: false,
+            udp: false,
+            latency_ms: None,
+            tree_dirty: true,
+        });
+
+        let mut events = session.events;
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Some(event) = events.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                if app.generation.get() != generation {
+                    break;
+                }
+                app.on_event(event);
+            }
+        });
+    }
+
+    /// Ends the current connection, if any. Safe to call repeatedly.
+    fn disconnect(&self) {
+        // Events of the old session are ignored from now on.
+        self.generation.set(self.generation.get() + 1);
+        if let Some(conn) = self.conn.borrow_mut().take() {
+            conn.handle.send(Command::Disconnect);
+            // Dropping the engine stops the audio threads.
+            drop(conn.engine);
+        }
+        self.servers.borrow().set_connecting(None);
+        if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
+            self.nav.pop_to_tag("servers");
+        }
+    }
+
+    fn on_event(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::Connected {
+                own_session,
+                welcome_text,
+                ..
+            } => self.on_connected(own_session, &welcome_text),
+            Event::ChannelUpdated(channel) => {
+                if let Some(conn) = self.conn.borrow_mut().as_mut() {
+                    conn.model.channels.insert(channel.id, channel);
+                    conn.tree_dirty = true;
+                }
+                self.update_channel_title();
+            }
+            Event::ChannelRemoved(id) => {
+                if let Some(conn) = self.conn.borrow_mut().as_mut() {
+                    conn.model.remove_channel(id);
+                    conn.tree_dirty = true;
+                }
+            }
+            Event::UserUpdated(user) => self.on_user_updated(user),
+            Event::UserRemoved { session, reason } => {
+                let mut conn = self.conn.borrow_mut();
+                let Some(conn) = conn.as_mut() else { return };
+                let own_channel = conn.own_channel();
+                if let Some(user) = conn.model.remove_user(session) {
+                    conn.talking.remove(&session);
+                    conn.tree_dirty = true;
+                    if own_channel == Some(user.channel_id) {
+                        let suffix = reason
+                            .filter(|r| !r.is_empty())
+                            .map(|r| format!(" ({})", to_plain_text(&r)))
+                            .unwrap_or_default();
+                        self.session
+                            .add_message(None, &format!("{} disconnected{suffix}", user.name));
+                    }
+                }
+            }
+            Event::TextMessage { actor, message, .. } => {
+                let sender = self
+                    .conn
+                    .borrow()
+                    .as_ref()
+                    .map(|c| actor.map_or_else(|| "Server".to_string(), |a| c.user_name(a)));
+                if let Some(sender) = sender {
+                    self.session
+                        .add_message(Some(&sender), &to_plain_text(&message));
+                }
+            }
+            Event::PermissionDenied(text) => self.toast(&text),
+            Event::Transport { udp } => {
+                if let Some(conn) = self.conn.borrow_mut().as_mut() {
+                    conn.udp = udp;
+                }
+                self.update_status();
+            }
+            Event::Latency { tcp_ms, udp_ms } => {
+                if let Some(conn) = self.conn.borrow_mut().as_mut() {
+                    conn.latency_ms = udp_ms.or(tcp_ms);
+                }
+                self.update_status();
+            }
+            Event::ServerConfig { .. } => {}
+            Event::Disconnected(result) => self.on_disconnected(result),
+        }
+    }
+
+    fn on_connected(self: &Rc<Self>, own_session: u32, welcome_text: &str) {
+        let mut conn_ref = self.conn.borrow_mut();
+        let Some(conn) = conn_ref.as_mut() else {
+            return;
+        };
+        conn.own = Some(own_session);
+        conn.tree_dirty = true;
+        match AudioEngine::start(
+            conn.handle.clone(),
+            conn.audio_in.clone(),
+            self.controls.clone(),
+        ) {
+            Ok(engine) => conn.engine = Some(engine),
+            Err(err) => {
+                tracing::error!("audio unavailable: {err}");
+                self.toast(&format!("Audio unavailable: {err}"));
+            }
+        }
+        drop(conn_ref);
+
+        self.servers.borrow().set_connecting(None);
+        self.nav.push(&self.session.page);
+        let welcome = to_plain_text(welcome_text);
+        if !welcome.is_empty() {
+            self.session.add_message(None, &welcome);
+        }
+        self.update_status();
+        self.update_channel_title();
+    }
+
+    fn on_user_updated(&self, user: brabbel_session::User) {
+        let mut conn_ref = self.conn.borrow_mut();
+        let Some(conn) = conn_ref.as_mut() else {
+            return;
+        };
+        let own_channel = conn.own_channel();
+        let previous = conn.model.users.insert(user.session, user.clone());
+        conn.tree_dirty = true;
+
+        if Some(user.session) == conn.own {
+            conn.muted = user.self_mute;
+            conn.deafened = user.self_deaf;
+            drop(conn_ref);
+            self.session.set_self_state(user.self_mute, user.self_deaf);
+            if previous.as_ref().map(|p| p.channel_id) != Some(user.channel_id) {
+                self.update_channel_title();
+            }
+            return;
+        }
+        // Announce joins and leaves in the own channel once connected.
+        if conn.own.is_none() {
+            return;
+        }
+        let old_channel = previous.map(|p| p.channel_id);
+        if old_channel == Some(user.channel_id) {
+            return;
+        }
+        let message = if Some(user.channel_id) == own_channel {
+            Some(if old_channel.is_none() {
+                format!("{} connected", user.name)
+            } else {
+                format!("{} joined the channel", user.name)
+            })
+        } else if old_channel.is_some() && old_channel == own_channel {
+            Some(format!("{} left the channel", user.name))
+        } else {
+            None
+        };
+        drop(conn_ref);
+        if let Some(message) = message {
+            self.session.add_message(None, &message);
+        }
+    }
+
+    fn on_disconnected(self: &Rc<Self>, result: Result<(), SessionError>) {
+        let Some(conn) = self.conn.borrow_mut().take() else {
+            return;
+        };
+        drop(conn.engine);
+        self.servers.borrow().set_connecting(None);
+        if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
+            self.nav.pop_to_tag("servers");
+        }
+        let Err(err) = result else { return };
+
+        let index = conn.index;
+        match err {
+            SessionError::UntrustedCertificate {
+                fingerprint,
+                pinned,
+            } => {
+                let weak = Rc::downgrade(self);
+                let entry = conn.entry.clone();
+                let password = conn.password.clone();
+                dialogs::trust_dialog(
+                    &self.window,
+                    &conn.entry,
+                    &fingerprint,
+                    pinned.is_some(),
+                    move || {
+                        let Some(app) = weak.upgrade() else { return };
+                        if let Err(err) = app.store.pin_fingerprint(&entry, &fingerprint) {
+                            tracing::error!("could not save the server certificate: {err}");
+                            app.toast("Could not save the server certificate");
+                        }
+                        app.connect(index, password.clone());
+                    },
+                );
+            }
+            SessionError::Rejected {
+                kind: kind @ (RejectType::WrongServerPw | RejectType::WrongUserPw),
+                reason,
+            } => {
+                let message = if conn.password.is_some() {
+                    format!("The password was not accepted. {}", to_plain_text(&reason))
+                } else if kind == RejectType::WrongServerPw {
+                    "This server requires a password.".to_string()
+                } else {
+                    format!("The account “{}” requires a password.", conn.entry.username)
+                };
+                let weak = Rc::downgrade(self);
+                dialogs::password_dialog(&self.window, &message, move |password| {
+                    if let Some(app) = weak.upgrade() {
+                        app.connect(index, Some(password));
+                    }
+                });
+            }
+            SessionError::Rejected { reason, .. } => self.toast(&to_plain_text(&reason)),
+            other => self.toast(&other.to_string()),
+        }
+    }
+
+    fn update_status(&self) {
+        let conn = self.conn.borrow();
+        let Some(conn) = conn.as_ref() else { return };
+        let transport = if conn.udp { "UDP" } else { "TCP" };
+        let status = match conn.latency_ms {
+            Some(ms) => format!("{transport} · {ms:.0} ms"),
+            None => transport.to_string(),
+        };
+        self.session.set_status(&status);
+    }
+
+    fn update_channel_title(&self) {
+        let conn = self.conn.borrow();
+        let Some(conn) = conn.as_ref() else { return };
+        if let Some(channel) = conn
+            .own_channel()
+            .and_then(|id| conn.model.channels.get(&id))
+        {
+            let name = if channel.name.is_empty() {
+                "Root"
+            } else {
+                &channel.name
+            };
+            self.session.set_channel_name(name);
+        }
+    }
+
+    // Session view actions
+
+    fn on_session_action(self: &Rc<Self>, action: SessionAction) {
+        match action {
+            SessionAction::JoinChannel(id) => self.send(Command::JoinChannel(id)),
+            SessionAction::SendText(text) => {
+                let target = {
+                    let conn = self.conn.borrow();
+                    conn.as_ref()
+                        .and_then(|c| Some((c.own_channel()?, c.own_user()?.name.clone())))
+                };
+                if let Some((channel_id, name)) = target {
+                    self.send(Command::SendChannelText {
+                        channel_id,
+                        text: text.clone(),
+                    });
+                    self.session.add_message(Some(&name), &text);
+                }
+            }
+            SessionAction::SetMute(muted) => {
+                self.controls.set_muted(muted);
+                if !muted {
+                    self.controls.set_deafened(false);
+                }
+                self.send(Command::SetSelfMute(muted));
+                // The mute button is only off-able while deafened, which undeafens.
+                self.session.set_self_state(muted, false);
+            }
+            SessionAction::SetDeaf(deafened) => {
+                self.controls.set_deafened(deafened);
+                self.controls.set_muted(deafened);
+                if deafened {
+                    self.send(Command::SetSelfDeaf(true));
+                } else {
+                    // Unmuting also undeafens.
+                    self.send(Command::SetSelfMute(false));
+                }
+                self.session.set_self_state(deafened, deafened);
+            }
+            SessionAction::SetThreshold(db) => {
+                self.controls.set_threshold_db(db);
+                self.config.borrow_mut().audio.threshold_db = db;
+                self.save_config_later();
+            }
+            SessionAction::SetNoiseSuppression(on) => {
+                self.controls.set_noise_suppression(on);
+                self.config.borrow_mut().audio.noise_suppression = on;
+                self.save_config_later();
+            }
+            SessionAction::SetLoopback(on) => self.controls.set_loopback(on),
+            SessionAction::Disconnect => self.disconnect(),
+        }
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(conn) = self.conn.borrow().as_ref() {
+            conn.handle.send(command);
+        }
+    }
+
+    /// Runs at 30 Hz: level meter, talking indicators, coalesced tree rebuilds.
+    fn tick(&self) {
+        let mut conn_ref = self.conn.borrow_mut();
+        let Some(conn) = conn_ref.as_mut() else {
+            return;
+        };
+        if let Some(engine) = &conn.engine {
+            self.session
+                .set_level(engine.meter.level_db(), self.controls.threshold_db());
+            for event in engine.events.try_iter() {
+                let (session, talking) = match event {
+                    AudioEvent::Talking(change) => (Some(change.session), change.talking),
+                    AudioEvent::Transmitting(on) => {
+                        self.session.set_transmitting(on);
+                        (conn.own, on)
+                    }
+                };
+                let Some(session) = session else { continue };
+                if talking {
+                    conn.talking.insert(session);
+                } else {
+                    conn.talking.remove(&session);
+                }
+                self.session.set_talking(session, talking);
+            }
+        }
+        if conn.tree_dirty && conn.model.channels.contains_key(&0) {
+            conn.tree_dirty = false;
+            self.session
+                .rebuild_tree(&conn.model, conn.own, &conn.talking);
+        }
+    }
+}

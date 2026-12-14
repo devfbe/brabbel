@@ -1,0 +1,48 @@
+/* Talking and transmitting indicators use the success colour like Mumble's
+   green mouth, so they stay distinct from the accent colour of selections. */
+image.status.talking,
+image.status.transmitting {
+  color: @success_color;
+  -gtk-icon-shadow: 0 0 6px alpha(@success_color, 0.6);
+}
+
+image.status.muted {
+  color: @error_color;
+}
+
+.channel-name {
+  font-weight: 600;
+}
+
+.own-user {
+  font-weight: bold;
+}
+
+.chat-row {
+  padding: 6px 12px;
+}
+
+.chat-sender {
+  font-weight: bold;
+}
+
+.chat-system {
+  font-style: italic;
+}
+
+.voice-bar {
+  padding: 6px 12px 10px 12px;
+  border-top: 1px solid alpha(currentColor, 0.1);
+}
+
+levelbar.voice-level block.filled {
+  background-color: @success_color;
+}
+
+levelbar.voice-level.below-threshold block.filled {
+  background-color: alpha(currentColor, 0.35);
+}
+
+.fingerprint {
+  font-family: monospace;
+}
