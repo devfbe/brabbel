@@ -10,8 +10,11 @@ pub fn to_plain_text(html: &str) -> String {
         match c {
             '<' => {
                 let rest = &html[i + 1..];
-                let end = rest.find('>').map_or(rest.len(), |e| e + 1);
-                let tag = rest[..end.saturating_sub(1)].trim().to_ascii_lowercase();
+                // `tag_len` excludes the closing '>', `end` includes it.
+                let (tag_len, end) = rest
+                    .find('>')
+                    .map_or((rest.len(), rest.len()), |e| (e, e + 1));
+                let tag = rest[..tag_len].trim().to_ascii_lowercase();
                 let name = tag
                     .trim_start_matches('/')
                     .split(|c: char| c.is_whitespace() || c == '/')
@@ -93,5 +96,11 @@ mod tests {
     #[test]
     fn handles_multibyte_text() {
         assert_eq!(to_plain_text("<i>Grüße</i> — 你好"), "Grüße — 你好");
+    }
+
+    #[test]
+    fn unclosed_tag_with_multibyte_text_does_not_panic() {
+        assert_eq!(to_plain_text("hi <ä"), "hi");
+        assert_eq!(to_plain_text("<你好"), "");
     }
 }
