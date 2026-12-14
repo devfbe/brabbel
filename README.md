@@ -16,9 +16,9 @@ nix develop
 cargo run --release
 ```
 
-Without Nix you need Rust ≥ 1.85, `pkg-config`, `protoc`, `clang` (for
+Without Nix you need Rust ≥ 1.92, `pkg-config`, `protoc`, `clang` (for
 bindgen), `cmake` (libopus is built from source) and the development files
-of GTK ≥ 4.14, libadwaita ≥ 1.5 and PipeWire ≥ 0.3.49.
+of GTK ≥ 4.16, libadwaita ≥ 1.6 and PipeWire ≥ 0.3.49.
 
 ## Testing
 
