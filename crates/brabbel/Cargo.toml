@@ -48,3 +48,15 @@ assets = [
     ["../../data/icons/hicolor/**/*", "usr/share/icons/hicolor/", "644"],
 ]
 
+# Asset sources are relative to the workspace root: run
+# `cargo generate-rpm -p crates/brabbel` from there.
+[package.metadata.generate-rpm]
+summary = "Mumble client for the Linux desktop"
+require-sh = false
+assets = [
+    { source = "target/release/brabbel", dest = "/usr/bin/brabbel", mode = "755" },
+    { source = "data/io.github.devfbe.Brabbel.desktop", dest = "/usr/share/applications/io.github.devfbe.Brabbel.desktop", mode = "644" },
+    { source = "data/io.github.devfbe.Brabbel.metainfo.xml", dest = "/usr/share/metainfo/io.github.devfbe.Brabbel.metainfo.xml", mode = "644" },
+    { source = "data/icons/hicolor/**/*", dest = "/usr/share/icons/hicolor/", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/brabbel/LICENSE", mode = "644", doc = true },
+]
