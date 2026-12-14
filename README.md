@@ -107,6 +107,6 @@ warnings` and `cargo test` before each commit.
 
 ## License
 
-No license has been chosen yet. The protocol definitions in
-`crates/brabbel-protocol/proto/` are taken from Mumble and are under
-Mumble's BSD-3-Clause license (see `LICENSE.mumble` there).
+[MIT](LICENSE). The protocol definitions in `crates/brabbel-protocol/proto/`
+are taken from Mumble and remain under Mumble's BSD-3-Clause license (see
+`LICENSE.mumble` there).

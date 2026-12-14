@@ -32,6 +32,13 @@
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           inherit nativeBuildInputs buildInputs;
+          meta = {
+            description = "Mumble client for the Linux desktop";
+            homepage = "https://github.com/devfbe/brabbel";
+            license = pkgs.lib.licenses.mit;
+            platforms = pkgs.lib.platforms.linux;
+            mainProgram = "brabbel";
+          };
         };
 
         devShells.default = pkgs.mkShell {
