@@ -45,12 +45,15 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
 11. **PipeWire native audio**: the client shows up as its own capture and
     playback node, device choice is left to the desktop (pavucontrol,
     GNOME Settings, Helvum).
+12. **Push-to-talk** as an alternative to voice activation, with a global
+    shortcut through the desktop portal (added after the first draft, see
+    ADR 0011).
 
 ## Non-goals (v1)
 
 - Servers older than 1.5 and the legacy UDP packet format.
 - Any codec other than Opus.
-- Push-to-talk and global hotkeys.
+- Global hotkeys other than push-to-talk.
 - Audio backends other than PipeWire. Any OS other than Linux.
 - Whisper/shout targets, channel listeners, positional audio, plugins,
   overlay, recording.

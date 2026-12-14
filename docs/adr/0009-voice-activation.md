@@ -1,6 +1,6 @@
 # ADR 0009: Voice activation instead of push-to-talk
 
-- Status: Accepted
+- Status: Accepted, amended by ADR 0011
 - Date: 2026-12-14
 
 ## Context
