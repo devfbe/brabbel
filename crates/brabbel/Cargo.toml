@@ -1,5 +1,6 @@
 [package]
 name = "brabbel"
+description = "Mumble client for the Linux desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
