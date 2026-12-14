@@ -15,7 +15,6 @@ pub enum ServerAction {
 pub struct ServerListPage {
     pub page: adw::NavigationPage,
     pub add_button: gtk::Button,
-    pub about_button: gtk::Button,
     stack: gtk::Stack,
     list: gtk::ListBox,
     rows: Vec<adw::ActionRow>,
@@ -28,13 +27,17 @@ impl ServerListPage {
             .icon_name("list-add-symbolic")
             .tooltip_text("Add Server")
             .build();
-        let about_button = gtk::Button::builder()
-            .icon_name("help-about-symbolic")
-            .tooltip_text("About brabbel")
+        let menu = gtk::gio::Menu::new();
+        menu.append(Some("About brabbel"), Some("win.about"));
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .menu_model(&menu)
+            .primary(true)
             .build();
         let header = adw::HeaderBar::new();
         header.pack_start(&add_button);
-        header.pack_end(&about_button);
+        header.pack_end(&menu_button);
 
         let empty_add = gtk::Button::builder()
             .label("Add Server")
@@ -92,7 +95,6 @@ impl ServerListPage {
         Self {
             page,
             add_button,
-            about_button,
             stack,
             list,
             rows: Vec::new(),

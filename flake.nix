@@ -22,6 +22,7 @@
           gtk4
           libadwaita
           pipewire
+          adwaita-icon-theme
         ];
       in
       {

@@ -161,14 +161,14 @@ impl App {
         });
         self.window.add_action(&add);
 
-        {
-            let servers = self.servers.borrow();
-            servers.add_button.set_action_name(Some("win.add-server"));
-            let window = self.window.clone();
-            servers
-                .about_button
-                .connect_clicked(move |_| dialogs::about_dialog(&window));
-        }
+        let about = gio::SimpleAction::new("about", None);
+        let window = self.window.clone();
+        about.connect_activate(move |_, _| dialogs::about_dialog(&window));
+        self.window.add_action(&about);
+        self.servers
+            .borrow()
+            .add_button
+            .set_action_name(Some("win.add-server"));
         self.refresh_servers();
 
         let weak = Rc::downgrade(self);
