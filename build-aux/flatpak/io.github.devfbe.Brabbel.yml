@@ -1,0 +1,45 @@
+id: io.github.devfbe.Brabbel
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang for bindgen (pipewire-sys)
+  - org.freedesktop.Sdk.Extension.llvm22
+command: brabbel
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --share=network
+  - --filesystem=xdg-run/pipewire-0
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+modules:
+  - name: brabbel
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/brabbel/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo build --offline --locked --release -p brabbel
+      - install -Dm755 target/release/brabbel -t ${FLATPAK_DEST}/bin
+      - install -Dm644 data/${FLATPAK_ID}.desktop -t ${FLATPAK_DEST}/share/applications
+      - install -Dm644 data/${FLATPAK_ID}.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
+      - mkdir -p ${FLATPAK_DEST}/share/icons
+      - cp -r data/icons/hicolor ${FLATPAK_DEST}/share/icons/
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .flatpak-builder
+          - .git
+          - flatpak_app
+          - repo
+          - target
+          - result
+      # Generated from Cargo.lock by flatpak-cargo-generator, see README.md.
+      - cargo-sources.json
