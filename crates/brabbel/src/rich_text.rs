@@ -553,10 +553,7 @@ fn emphasis(escaped: &str) -> String {
 fn pairs(text: &str, marker: &str, tag: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    loop {
-        let Some(open) = rest.find(marker) else {
-            break;
-        };
+    while let Some(open) = rest.find(marker) {
         let after = &rest[open + marker.len()..];
         let close = after.find(marker).filter(|&c| {
             let inner = &after[..c];
