@@ -8,6 +8,9 @@ mod store;
 mod tray;
 mod ui;
 
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
 use adw::prelude::*;
 use gtk::glib;
 
@@ -50,6 +53,25 @@ fn main() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
+    // The window's controller, for app actions such as notification clicks.
+    let ui_app: Rc<RefCell<Weak<ui::App>>> = Rc::default();
+    let open_conversation =
+        gtk::gio::SimpleAction::new("open-conversation", Some(glib::VariantTy::STRING));
+    let (weak_app, ui) = (app.downgrade(), ui_app.clone());
+    open_conversation.connect_activate(move |_, param| {
+        let target = param.and_then(|p| p.str()).unwrap_or_default();
+        match ui.borrow().upgrade() {
+            Some(ui) => ui.open_conversation(target),
+            // Clicked after a restart: there is no conversation to open.
+            None => {
+                if let Some(app) = weak_app.upgrade() {
+                    app.activate();
+                }
+            }
+        }
+    });
+    app.add_action(&open_conversation);
+
     let handle = runtime.handle().clone();
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
@@ -57,6 +79,7 @@ fn main() -> glib::ExitCode {
             return;
         }
         let window = ui::App::new(app, handle.clone(), store::Store::xdg());
+        *ui_app.borrow_mut() = Rc::downgrade(&window);
         window.present();
         // The window keeps itself alive through its signal handlers' weak
         // references only, so hold one strong reference for the app's lifetime.

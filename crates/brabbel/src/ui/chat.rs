@@ -49,8 +49,13 @@ pub enum Rebind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatAction {
-    Send { target: TextTarget, html: String },
+    Send {
+        target: TextTarget,
+        html: String,
+    },
     Error(String),
+    /// A conversation was selected, or the channel conversation moved.
+    Selected(TextTarget),
 }
 
 struct Conversation {
@@ -348,6 +353,7 @@ impl ChatView {
         }
         self.entry
             .set_placeholder_text(Some(&format!("Message {name}")));
+        (self.on_action)(ChatAction::Selected(conversation.target.get()));
     }
 
     /// Clears everything for a new connection.
@@ -423,6 +429,19 @@ impl ChatView {
         let conversation = self.private(session, name);
         self.tabs.set_selected_page(&conversation.page);
         self.entry.grab_focus();
+    }
+
+    /// Switches to the conversation with `target`, if it is still open and
+    /// can send; any channel selects the channel conversation.
+    pub fn select(&self, target: TextTarget) {
+        if let Some(conversation) = self.conversation(target) {
+            self.tabs.set_selected_page(&conversation.page);
+        }
+    }
+
+    /// The conversation shown.
+    pub fn selected_target(&self) -> Option<TextTarget> {
+        self.selected().map(|c| c.target.get())
     }
 
     pub fn set_limits(&self, limits: Limits) {

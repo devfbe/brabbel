@@ -30,6 +30,8 @@ pub enum SessionAction {
         html: String,
     },
     OpenPrivateChat(u32),
+    /// The chat shows the conversation with this target.
+    ConversationSelected(TextTarget),
     /// A user row was clicked.
     OpenUserCard(u32),
     /// The user card changed the settings of a user.
@@ -112,6 +114,7 @@ impl SessionPage {
         let register_section = gio::Menu::new();
         let preferences_section = gio::Menu::new();
         preferences_section.append(Some("Preferences"), Some("win.preferences"));
+        preferences_section.append(Some("Quit"), Some("app.quit"));
         let session_menu = gio::Menu::new();
         session_menu.append_section(None, &register_section);
         session_menu.append_section(None, &preferences_section);
@@ -229,6 +232,9 @@ impl SessionPage {
                     on_action(SessionAction::SendText { target, html })
                 }
                 ChatAction::Error(text) => on_action(SessionAction::ShowError(text)),
+                ChatAction::Selected(target) => {
+                    on_action(SessionAction::ConversationSelected(target))
+                }
             }
         });
 

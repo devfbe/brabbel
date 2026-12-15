@@ -2,6 +2,7 @@
 //! the audio engine and the widgets (ADR 0010).
 
 mod avatar;
+mod background;
 mod channel_info;
 mod chat;
 mod dialogs;
@@ -109,6 +110,7 @@ pub struct App {
     retry: RefCell<Option<Retry>>,
     generation: Cell<u64>,
     save_pending: Cell<bool>,
+    background: RefCell<background::Background>,
 }
 
 impl App {
@@ -173,6 +175,7 @@ impl App {
                 retry: RefCell::new(None),
                 generation: Cell::new(0),
                 save_pending: Cell::new(false),
+                background: RefCell::default(),
             }
         });
         this.setup();
@@ -238,14 +241,7 @@ impl App {
             }
         });
 
-        let weak = Rc::downgrade(self);
-        self.window.connect_close_request(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.disconnect();
-                app.save_config();
-            }
-            glib::Propagation::Proceed
-        });
+        self.setup_background();
         self.watch_network();
 
         let weak = Rc::downgrade(self);
@@ -448,6 +444,7 @@ impl App {
         }
         self.servers.borrow().set_connecting(None);
         self.refresh_register_menu();
+        self.end_background();
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");
         }
@@ -503,21 +500,34 @@ impl App {
                 if self.sender_hidden(actor) {
                     return;
                 }
-                let sender = self
+                let found = self
                     .conn
                     .borrow()
                     .as_ref()
-                    .map(|c| actor.map(|a| c.user_name(a)));
-                let Some(sender) = sender else { return };
+                    .map(|c| (actor.map(|a| c.user_name(a)), c.own_channel()));
+                let Some((sender, own_channel)) = found else {
+                    return;
+                };
                 match (actor, sender, direct) {
-                    (Some(actor), Some(name), true) => self
-                        .session
-                        .chat
-                        .add_private_message(actor, &name, &name, &message, false),
+                    (Some(actor), Some(name), true) => {
+                        self.session
+                            .chat
+                            .add_private_message(actor, &name, &name, &message, false);
+                        self.notify_message(&name, &message, TextTarget::User(actor), true);
+                    }
                     (_, sender, _) => {
                         self.session
                             .chat
-                            .add_channel_message(sender.as_deref(), &message, false)
+                            .add_channel_message(sender.as_deref(), &message, false);
+                        if let Some(channel) = own_channel {
+                            let sender = sender.as_deref().unwrap_or("Server");
+                            self.notify_message(
+                                sender,
+                                &message,
+                                TextTarget::Channel(channel),
+                                false,
+                            );
+                        }
                     }
                 }
             }
@@ -573,6 +583,7 @@ impl App {
         if let Some(retry) = retry {
             // The page and the chat, welcome included, stayed.
             self.finish_reconnect(retry);
+            self.withdraw_private_notifications();
         } else {
             self.nav.push(&self.session.page);
             if !to_plain_text(welcome_text).is_empty() {
@@ -584,6 +595,7 @@ impl App {
         self.update_status();
         self.update_channel_title();
         self.refresh_register_menu();
+        self.start_tray();
     }
 
     fn on_channel_updated(&self, channel: brabbel_session::Channel) {
@@ -683,6 +695,7 @@ impl App {
                 .is_some_and(|p| p.user_id.is_none() && user.user_id.is_some());
             drop(conn_ref);
             self.session.set_self_state(user.self_mute, user.self_deaf);
+            self.update_tray();
             self.refresh_register_menu();
             if registered {
                 self.announce_registration(&user.name);
@@ -700,7 +713,8 @@ impl App {
         if old_channel == Some(user.channel_id) {
             return;
         }
-        let message = if Some(user.channel_id) == own_channel {
+        let joined = Some(user.channel_id) == own_channel;
+        let message = if joined {
             Some(if old_channel.is_none() {
                 format!("{} connected", user.name)
             } else {
@@ -714,6 +728,9 @@ impl App {
         drop(conn_ref);
         if let Some(message) = message {
             self.session.chat.add_notice(&message);
+        }
+        if joined && !self.user_prefs.borrow().get(&user).hide_messages {
+            self.notify_join(&user.name, user.channel_id);
         }
     }
 
@@ -731,12 +748,16 @@ impl App {
             && self.reconnects_after(&conn, err)
         {
             self.wait_for_reconnect(&conn);
+            self.update_tray();
             return;
         }
+        let reconnecting = self.retry.borrow().is_some();
         self.end_reconnect();
+        self.end_background();
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");
         }
+        self.surface_session_end(result.as_ref().err(), reconnecting, &conn.entry.name);
         let Err(err) = result else { return };
 
         let index = conn.index;
@@ -802,14 +823,17 @@ impl App {
     }
 
     fn update_channel_title(&self) {
-        let conn = self.conn.borrow();
-        let Some(conn) = conn.as_ref() else { return };
-        if let Some(channel) = conn
-            .own_channel()
-            .and_then(|id| conn.model.channels.get(&id))
         {
-            self.session.set_channel(channel.id, channel_name(channel));
+            let conn = self.conn.borrow();
+            let Some(conn) = conn.as_ref() else { return };
+            if let Some(channel) = conn
+                .own_channel()
+                .and_then(|id| conn.model.channels.get(&id))
+            {
+                self.session.set_channel(channel.id, channel_name(channel));
+            }
         }
+        self.update_tray();
     }
 
     /// Ends the per-session settings: gains in the mixer and the settings of
@@ -890,6 +914,11 @@ impl App {
                 };
                 if let Some(name) = name {
                     self.session.chat.open_private(session, &name);
+                }
+            }
+            SessionAction::ConversationSelected(target) => {
+                if self.window.is_active() {
+                    self.withdraw_conversation(target);
                 }
             }
             SessionAction::OpenUserCard(session) => self.open_user_card(session),

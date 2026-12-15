@@ -1,12 +1,107 @@
-//! Text helpers for desktop notifications.
+//! What to notify about, and the texts and ids of desktop notifications.
 
-// The UI wires these into the session window in a later change.
-#![allow(dead_code)]
+use brabbel_session::{SessionError, TextTarget};
+
+use crate::store::NotificationSettings;
 
 const MAX_BODY_CHARS: usize = 200;
 /// Input kept after image replacement; a notification shows 200 characters.
 const MAX_HTML_BYTES: usize = 8 * 1024;
 const PICTURE: &str = "[picture]";
+
+/// What a notification is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyKind {
+    Private,
+    Mention,
+    Channel,
+    Join,
+    /// A kick, a ban or a reconnect that was given up.
+    SessionEnded,
+}
+
+/// Whether `kind` is to be notified with these settings, given whether the
+/// window is the active one.
+pub fn should_notify(
+    settings: &NotificationSettings,
+    window_active: bool,
+    kind: NotifyKind,
+) -> bool {
+    let enabled = match kind {
+        NotifyKind::SessionEnded => return true,
+        NotifyKind::Private => settings.private_messages,
+        NotifyKind::Mention => settings.mentions,
+        NotifyKind::Channel => settings.channel_messages,
+        NotifyKind::Join => settings.joins,
+    };
+    enabled && !(settings.only_unfocused && window_active)
+}
+
+/// Whether a received message is to be notified. A channel message that
+/// mentions the user also notifies when only channel messages are on.
+pub fn notifies_message(
+    settings: &NotificationSettings,
+    window_active: bool,
+    private: bool,
+    mentioned: bool,
+) -> bool {
+    if private {
+        return should_notify(settings, window_active, NotifyKind::Private);
+    }
+    (mentioned && should_notify(settings, window_active, NotifyKind::Mention))
+        || should_notify(settings, window_active, NotifyKind::Channel)
+}
+
+/// The notification id of a conversation, so a new message replaces the
+/// last one.
+pub fn conversation_id(target: TextTarget) -> String {
+    match target {
+        TextTarget::Channel(id) => format!("conv-ch-{id}"),
+        TextTarget::User(session) => format!("conv-user-{session}"),
+    }
+}
+
+/// The `app.open-conversation` parameter for a conversation.
+pub fn target_param(target: TextTarget) -> String {
+    match target {
+        TextTarget::Channel(id) => format!("ch:{id}"),
+        TextTarget::User(session) => format!("user:{session}"),
+    }
+}
+
+/// The conversation of an `app.open-conversation` parameter.
+pub fn parse_target(param: &str) -> Option<TextTarget> {
+    if let Some(id) = param.strip_prefix("ch:") {
+        return id.parse().ok().map(TextTarget::Channel);
+    }
+    param
+        .strip_prefix("user:")?
+        .parse()
+        .ok()
+        .map(TextTarget::User)
+}
+
+/// The notification body for a session that ended for good with `err`:
+/// kicks, bans and reconnects given up; `None` for anything else.
+pub fn session_end_text(err: &SessionError, reconnecting: bool) -> Option<String> {
+    match err {
+        SessionError::Kicked { by, reason, ban } => {
+            let mut text = String::from(if *ban { "Banned" } else { "Kicked" });
+            if let Some(by) = by {
+                text.push_str(" by ");
+                text.push_str(by);
+            }
+            let reason = reason.as_deref().map(notification_body).unwrap_or_default();
+            if !reason.is_empty() {
+                text.push_str(": ");
+                text.push_str(&reason);
+            }
+            Some(text)
+        }
+        _ if reconnecting => Some(format!("Stopped reconnecting: {err}")),
+        _ => None,
+    }
+}
 
 /// Plain text of a received HTML message for a notification body: images
 /// shown as `[picture]`, whitespace collapsed, at most 200 characters.
@@ -94,7 +189,125 @@ pub fn mentions(text: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{mentions, notification_body};
+    use super::{
+        NotifyKind, conversation_id, mentions, notification_body, notifies_message, parse_target,
+        session_end_text, should_notify, target_param,
+    };
+    use crate::store::NotificationSettings;
+    use brabbel_session::{SessionError, TextTarget};
+
+    #[test]
+    fn channel_mentions_notify_through_either_switch() {
+        let mut settings = NotificationSettings::default();
+        assert!(notifies_message(&settings, false, false, true));
+        assert!(!notifies_message(&settings, false, false, false));
+        assert!(notifies_message(&settings, false, true, false));
+        settings.mentions = false;
+        assert!(!notifies_message(&settings, false, false, true));
+        settings.channel_messages = true;
+        assert!(notifies_message(&settings, false, false, true));
+        assert!(notifies_message(&settings, false, false, false));
+        assert!(!notifies_message(&settings, true, false, true));
+    }
+
+    #[test]
+    fn targets_round_trip() {
+        for target in [
+            TextTarget::Channel(0),
+            TextTarget::Channel(7),
+            TextTarget::User(42),
+        ] {
+            assert_eq!(parse_target(&target_param(target)), Some(target));
+        }
+        assert_eq!(target_param(TextTarget::Channel(3)), "ch:3");
+        assert_eq!(target_param(TextTarget::User(9)), "user:9");
+        assert_eq!(conversation_id(TextTarget::Channel(3)), "conv-ch-3");
+        assert_eq!(conversation_id(TextTarget::User(9)), "conv-user-9");
+        for bad in ["", "ch:", "user:x", "chan:1", "ch:-1", "user:1 "] {
+            assert_eq!(parse_target(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn session_end_texts() {
+        let kick = |by: Option<&str>, reason: Option<&str>, ban| SessionError::Kicked {
+            by: by.map(Into::into),
+            reason: reason.map(Into::into),
+            ban,
+        };
+        assert_eq!(
+            session_end_text(&kick(Some("Admin"), Some("<b>spam</b>"), false), false).as_deref(),
+            Some("Kicked by Admin: spam")
+        );
+        assert_eq!(
+            session_end_text(&kick(None, None, true), true).as_deref(),
+            Some("Banned")
+        );
+        let lost = SessionError::Protocol("bad".into());
+        assert_eq!(session_end_text(&lost, false), None);
+        assert!(
+            session_end_text(&lost, true).is_some_and(|t| t.starts_with("Stopped reconnecting"))
+        );
+    }
+
+    #[test]
+    fn defaults_notify_private_and_mentions_while_unfocused() {
+        let settings = NotificationSettings::default();
+        for kind in [NotifyKind::Private, NotifyKind::Mention] {
+            assert!(should_notify(&settings, false, kind));
+            assert!(!should_notify(&settings, true, kind));
+        }
+        for kind in [NotifyKind::Channel, NotifyKind::Join] {
+            assert!(!should_notify(&settings, false, kind));
+            assert!(!should_notify(&settings, true, kind));
+        }
+    }
+
+    #[test]
+    fn session_end_always_notifies() {
+        let mut settings = NotificationSettings {
+            keep_running: false,
+            private_messages: false,
+            mentions: false,
+            channel_messages: false,
+            joins: false,
+            only_unfocused: true,
+        };
+        assert!(should_notify(&settings, true, NotifyKind::SessionEnded));
+        assert!(should_notify(&settings, false, NotifyKind::SessionEnded));
+        settings.only_unfocused = false;
+        assert!(should_notify(&settings, true, NotifyKind::SessionEnded));
+    }
+
+    #[test]
+    fn focused_window_notifies_when_not_only_unfocused() {
+        let settings = NotificationSettings {
+            channel_messages: true,
+            joins: true,
+            only_unfocused: false,
+            ..NotificationSettings::default()
+        };
+        for kind in [
+            NotifyKind::Private,
+            NotifyKind::Mention,
+            NotifyKind::Channel,
+            NotifyKind::Join,
+        ] {
+            assert!(should_notify(&settings, true, kind));
+            assert!(should_notify(&settings, false, kind));
+        }
+    }
+
+    #[test]
+    fn switches_turn_kinds_off() {
+        let settings = NotificationSettings {
+            private_messages: false,
+            mentions: false,
+            ..NotificationSettings::default()
+        };
+        assert!(!should_notify(&settings, false, NotifyKind::Private));
+        assert!(!should_notify(&settings, false, NotifyKind::Mention));
+    }
 
     #[test]
     fn body_replaces_pictures_and_shortens() {

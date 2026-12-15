@@ -9,7 +9,7 @@ use brabbel_session::{Identity, KeyType};
 use gtk::{gio, glib};
 
 use super::{App, identicon, identity};
-use crate::store::IdentitySource;
+use crate::store::{IdentitySource, NotificationSettings};
 
 /// Opens Preferences on the Identity page.
 pub fn show(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
@@ -20,9 +20,64 @@ pub fn show(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
         .icon_name("avatar-default-symbolic")
         .build();
     dialog.add(&page);
+    dialog.add(&notifications_page(app));
     dialog.set_visible_page_name("identity");
     fill_identity_page(&page, app, dialog.upcast_ref(), &Rc::default());
     dialog.present(Some(parent));
+}
+
+type Setting = fn(&mut NotificationSettings) -> &mut bool;
+
+fn notifications_page(app: &Rc<App>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .name("notifications")
+        .title("Notifications")
+        .icon_name("preferences-system-notifications-symbolic")
+        .build();
+    let background = adw::PreferencesGroup::builder().title("Background").build();
+    background.add(&setting_row(
+        app,
+        "Keep running when the window is closed",
+        "While connected, the call goes on and the tray icon brings the window back",
+        |s| &mut s.keep_running,
+    ));
+    let notify = adw::PreferencesGroup::builder()
+        .title("Notifications")
+        .build();
+    let rows: [(&str, Setting); 5] = [
+        ("Notify on private messages", |s| &mut s.private_messages),
+        ("Notify when someone mentions me", |s| &mut s.mentions),
+        ("Notify on every channel message", |s| {
+            &mut s.channel_messages
+        }),
+        ("Notify when someone joins my channel", |s| &mut s.joins),
+        ("Only while the window is not focused", |s| {
+            &mut s.only_unfocused
+        }),
+    ];
+    for (title, setting) in rows {
+        notify.add(&setting_row(app, title, "", setting));
+    }
+    page.add(&background);
+    page.add(&notify);
+    page
+}
+
+/// A switch for one notification setting, saved on change.
+fn setting_row(app: &Rc<App>, title: &str, subtitle: &str, setting: Setting) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .active(*setting(&mut app.config.borrow_mut().notifications))
+        .build();
+    let app = Rc::downgrade(app);
+    row.connect_active_notify(move |row| {
+        if let Some(app) = app.upgrade() {
+            *setting(&mut app.config.borrow_mut().notifications) = row.is_active();
+            app.save_config_later();
+        }
+    });
+    row
 }
 
 /// Rebuilds the groups of the page; called again after every change.

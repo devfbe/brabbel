@@ -4,9 +4,6 @@
 //! loop through an `async-channel`; widgets are never touched from the
 //! service thread.
 
-// The UI wires this into the session window in a later change.
-#![allow(dead_code)]
-
 use std::sync::mpsc;
 
 use ksni::blocking::TrayMethods;
