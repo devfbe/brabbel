@@ -37,5 +37,8 @@ stream there. "System default" sets no target and still leaves routing to the
 session manager, as before. When the chosen device is missing, the stream
 connects without a target and uses the default. When it returns, the stream
 moves back to it. A change in presence must hold for about 2 s before brabbel
-acts. The device watcher runs on its own PipeWire thread, and retargeting
+acts. When the chosen device stays present under a new `node.name` (found
+by its `device.name`), the stream moves to the new node at once, without that
+delay; during an ALSA profile change it may briefly move to another node of
+the same card. The device watcher runs on its own PipeWire thread, and retargeting
 happens on the engine's PipeWire thread outside the process callbacks.
