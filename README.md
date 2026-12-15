@@ -13,9 +13,11 @@ small and looks at home on a modern GNOME desktop.
   <img alt="brabbel connected to a server: channel tree with talking indicators, chat and level meter" src="docs/screenshots/session.png">
 </picture>
 
-| Saved servers | Trust on first use | Voice activation |
-|---|---|---|
-| ![Server list](docs/screenshots/servers.png) | ![Certificate trust dialog](docs/screenshots/trust.png) | ![Voice activation settings](docs/screenshots/voice.png) |
+| Saved servers | Trust on first use |
+|---|---|
+| ![Server list](docs/screenshots/servers.png) | ![Certificate trust dialog](docs/screenshots/trust.png) |
+| **Voice and automatic gain** | **Microphone and output** |
+| ![Voice activation, noise suppression and automatic gain settings](docs/screenshots/voice.png) | ![Audio device choice in Preferences](docs/screenshots/devices.png) |
 
 ## Features
 
