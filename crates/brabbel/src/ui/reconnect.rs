@@ -11,6 +11,7 @@ use std::time::Duration;
 use brabbel_session::{Command, SessionError, User};
 use gtk::{gio, glib, prelude::*};
 
+use super::chat::Rebind;
 use super::{App, Connection, channel_name};
 use crate::store::ServerEntry;
 
@@ -64,24 +65,74 @@ impl Retry {
     }
 }
 
-/// A private chat partner of the lost connection.
-pub struct Peer {
-    pub session: u32,
-    pub name: String,
-    pub hash: Option<String>,
+/// What identifies a private chat partner across a reconnect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerId {
+    /// Gone before the connection was lost; the chat said so already.
+    Left,
+    /// Without a certificate, anyone could take the name.
+    NoCertificate {
+        name: String,
+    },
+    Certificate {
+        name: String,
+        hash: String,
+    },
 }
 
-/// The session of `peer` after a reconnect: the user with the same
-/// certificate, or for a peer without one, the user without a certificate
-/// and the same name. Session ids alone may belong to someone else by now.
-pub fn find_peer(peer: &Peer, users: &BTreeMap<u32, User>) -> Option<u32> {
-    users
-        .values()
-        .find(|user| match &peer.hash {
-            Some(hash) => user.hash.as_ref() == Some(hash),
-            None => user.hash.is_none() && user.name == peer.name,
+/// The partner of a private conversation of the lost connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    pub session: u32,
+    pub id: PeerId,
+}
+
+/// The partners of the private conversations with `sessions`, from the
+/// users of the lost connection.
+pub fn peers(sessions: &[u32], users: &BTreeMap<u32, User>) -> Vec<Peer> {
+    sessions
+        .iter()
+        .map(|&session| Peer {
+            session,
+            id: match users.get(&session) {
+                None => PeerId::Left,
+                Some(User {
+                    name,
+                    hash: Some(hash),
+                    ..
+                }) => PeerId::Certificate {
+                    name: name.clone(),
+                    hash: hash.clone(),
+                },
+                Some(user) => PeerId::NoCertificate {
+                    name: user.name.clone(),
+                },
+            },
         })
-        .map(|user| user.session)
+        .collect()
+}
+
+/// Where each private conversation goes after a reconnect: to the new
+/// session of the user with the same certificate. Every other conversation
+/// is detached, since its session id or name may belong to someone else now.
+pub fn rebind(peers: &[Peer], users: &BTreeMap<u32, User>) -> Vec<(u32, Rebind)> {
+    peers
+        .iter()
+        .map(|peer| {
+            let rebind = match &peer.id {
+                PeerId::Left => Rebind::Detach(None),
+                PeerId::NoCertificate { name } => Rebind::Detach(Some(format!(
+                    "{name} has no certificate; open a new chat to write again"
+                ))),
+                PeerId::Certificate { name, hash } => users
+                    .values()
+                    .find(|user| user.hash.as_ref() == Some(hash))
+                    .map(|user| Rebind::To(user.session))
+                    .unwrap_or_else(|| Rebind::Detach(Some(format!("{name} left the server")))),
+            };
+            (peer.session, rebind)
+        })
+        .collect()
 }
 
 /// Whether a session that ended with `err` should be reconnected.
@@ -130,18 +181,7 @@ impl App {
                 index: conn.index,
                 entry: conn.entry.clone(),
                 password: conn.password.clone(),
-                peers: self
-                    .session
-                    .chat
-                    .private_sessions()
-                    .into_iter()
-                    .filter_map(|s| conn.model.users.get(&s))
-                    .map(|user| Peer {
-                        session: user.session,
-                        name: user.name.clone(),
-                        hash: user.hash.clone(),
-                    })
-                    .collect(),
+                peers: peers(&self.session.chat.private_sessions(), &conn.model.users),
             });
             retry.generation = generation;
             retry.backoff.next_delay().as_secs() as u32
@@ -217,11 +257,7 @@ impl App {
             {
                 conn.handle.send(Command::JoinChannel(channel.id));
             }
-            let moves: Vec<_> = retry
-                .peers
-                .iter()
-                .map(|peer| (peer.session, find_peer(peer, &conn.model.users)))
-                .collect();
+            let moves = rebind(&retry.peers, &conn.model.users);
             (channel.map(|c| channel_name(c).to_string()), moves)
         };
         self.session.chat.retarget_private(&moves);
@@ -330,8 +366,8 @@ mod tests {
     }
 
     #[test]
-    fn private_chats_follow_their_peer() {
-        let users: BTreeMap<u32, User> = [
+    fn private_chats_rebind_only_by_certificate() {
+        let before: BTreeMap<u32, User> = [
             user(1, "Bob", None),
             user(2, "Alice", Some("aa")),
             user(3, "Carol", Some("cc")),
@@ -339,17 +375,49 @@ mod tests {
         .into_iter()
         .map(|u| (u.session, u))
         .collect();
-        let peer = |session, name: &str, hash: Option<&str>| Peer {
-            session,
-            name: name.into(),
-            hash: hash.map(Into::into),
-        };
-        // By certificate, also under a new name and session.
-        assert_eq!(find_peer(&peer(7, "Alicia", Some("aa")), &users), Some(2));
-        // Without a certificate, by name, but never someone with one.
-        assert_eq!(find_peer(&peer(2, "Bob", None), &users), Some(1));
-        assert_eq!(find_peer(&peer(2, "Carol", None), &users), None);
-        // A certificate that is gone is not replaced by the name.
-        assert_eq!(find_peer(&peer(3, "Carol", Some("dd")), &users), None);
+        // Session 4 had left before the loss.
+        let peers = peers(&[1, 2, 3, 4], &before);
+        assert_eq!(
+            peers.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+            [
+                PeerId::NoCertificate { name: "Bob".into() },
+                PeerId::Certificate {
+                    name: "Alice".into(),
+                    hash: "aa".into()
+                },
+                PeerId::Certificate {
+                    name: "Carol".into(),
+                    hash: "cc".into()
+                },
+                PeerId::Left,
+            ]
+        );
+
+        // After a server restart the ids went to other people: Bob's name is
+        // taken by someone without a certificate, Alice is back under a new
+        // name, Carol is gone and session 4 belongs to a stranger.
+        let after: BTreeMap<u32, User> = [
+            user(4, "Stranger", Some("ss")),
+            user(5, "Bob", None),
+            user(6, "Alicia", Some("aa")),
+            user(3, "Carol", None),
+        ]
+        .into_iter()
+        .map(|u| (u.session, u))
+        .collect();
+        assert_eq!(
+            rebind(&peers, &after),
+            [
+                (
+                    1,
+                    Rebind::Detach(Some(
+                        "Bob has no certificate; open a new chat to write again".into()
+                    ))
+                ),
+                (2, Rebind::To(6)),
+                (3, Rebind::Detach(Some("Carol left the server".into()))),
+                (4, Rebind::Detach(None)),
+            ]
+        );
     }
 }

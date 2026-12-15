@@ -40,11 +40,12 @@ button.
 After a successful attempt the tree is rebuilt from the new server sync.
 The UI joins the previous channel if its id still exists (toast "Back in
 <channel>", otherwise "Reconnected" where the server put the user), and
-restores self-mute and self-deafen. Private conversations move to the new
-session of their user, found by certificate hash or, for users without a
-certificate, by name; session ids alone may belong to someone else after
-a server restart. A conversation whose user is not found stays readable
-but refuses to send.
+restores self-mute and self-deafen. A private conversation moves to the
+new session of its user only if a user with the same certificate hash is
+back. Every other conversation stays readable but refuses to send: after
+a server restart its session id may belong to someone else, and a user
+without a certificate cannot be told apart from anyone who takes the
+name, so the chat says to open a new conversation instead.
 
 The state lives in `ui::reconnect::Retry`, beside the per-connection
 `Connection`. Every wait and every attempt runs in its own app generation

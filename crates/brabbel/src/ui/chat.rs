@@ -38,6 +38,15 @@ impl Default for Limits {
     }
 }
 
+/// Where a private conversation goes after a reconnect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rebind {
+    /// The user's new session.
+    To(u32),
+    /// Keep it readable but refuse to send; with a notice to show, if any.
+    Detach(Option<String>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatAction {
     Send { target: TextTarget, html: String },
@@ -387,22 +396,23 @@ impl ChatView {
             .collect()
     }
 
-    /// Moves private conversations to the new sessions of their users after
-    /// a reconnect, as `(old, new)` pairs. A conversation without a new
-    /// session stays readable but can no longer send.
-    pub fn retarget_private(&self, moves: &[(u32, Option<u32>)]) {
+    /// Moves or detaches private conversations after a reconnect, by their
+    /// old session.
+    pub fn retarget_private(&self, moves: &[(u32, Rebind)]) {
         // Looked up before any change, so a new id that was another
         // conversation's old id cannot be confused with it.
         let found: Vec<_> = moves
             .iter()
-            .filter_map(|&(old, new)| Some((self.conversation(TextTarget::User(old))?, new)))
+            .filter_map(|(old, rebind)| Some((self.conversation(TextTarget::User(*old))?, rebind)))
             .collect();
-        for (conversation, new) in found {
-            match new {
-                Some(session) => conversation.target.set(TextTarget::User(session)),
-                None => {
+        for (conversation, rebind) in found {
+            match rebind {
+                Rebind::To(session) => conversation.target.set(TextTarget::User(*session)),
+                Rebind::Detach(notice) => {
                     conversation.detached.set(true);
-                    self.append_left(&conversation, &conversation.page.title());
+                    if let Some(notice) = notice {
+                        self.append(&conversation, None, &rich_text::escape(notice), false);
+                    }
                 }
             }
         }
@@ -455,13 +465,9 @@ impl ChatView {
     /// Tells an open private conversation that its user is gone.
     pub fn user_left(&self, session: u32, name: &str) {
         if let Some(conversation) = self.conversation(TextTarget::User(session)) {
-            self.append_left(&conversation, name);
+            let text = rich_text::escape(&format!("{name} left the server"));
+            self.append(&conversation, None, &text, false);
         }
-    }
-
-    fn append_left(&self, conversation: &Conversation, name: &str) {
-        let text = rich_text::escape(&format!("{name} left the server"));
-        self.append(conversation, None, &text, false);
     }
 
     fn append(&self, conversation: &Conversation, sender: Option<&str>, html: &str, own: bool) {
