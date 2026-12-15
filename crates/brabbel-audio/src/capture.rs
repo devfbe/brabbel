@@ -6,7 +6,7 @@ use brabbel_session::OutgoingAudio;
 use bytes::Bytes;
 use nnnoiseless::DenoiseState;
 
-use crate::{Agc, FRAME, SAMPLE_RATE, level_db};
+use crate::{Agc, FRAME, NoiseFloor, SAMPLE_RATE, level_db};
 
 /// Frames per Opus packet: 2 × 10 ms keeps latency low at moderate overhead.
 const FRAMES_PER_PACKET: usize = 2;
@@ -74,6 +74,7 @@ pub struct CapturePipeline {
     scaled: [f32; FRAME],
     denoised: [f32; FRAME],
     agc: Agc,
+    noise_floor: NoiseFloor,
     pending: Vec<f32>,
     frame_counter: u64,
     hold: u32,
@@ -94,6 +95,7 @@ impl CapturePipeline {
             scaled: [0.0; FRAME],
             denoised: [0.0; FRAME],
             agc: Agc::new(),
+            noise_floor: NoiseFloor::new(),
             pending: Vec::with_capacity(FRAME * FRAMES_PER_PACKET),
             frame_counter: 0,
             hold: 0,
@@ -133,8 +135,15 @@ impl CapturePipeline {
         };
         let voiced = !settings.muted && voiced;
         let speak = !settings.muted && (voiced || self.hold > 0);
+        // RNNoise rates steady tones as voice, so speech must also stand
+        // above the background.
+        let above_floor = self.noise_floor.is_above(level);
+        if !settings.muted {
+            self.noise_floor.update(level);
+        }
         if settings.agc {
             let agc_speech = !settings.muted
+                && above_floor
                 && match voice_probability {
                     Some(p) => p >= 0.5,
                     None => level >= settings.threshold_db,
@@ -399,11 +408,12 @@ mod tests {
             ..settings()
         };
         let mut result = None;
-        for i in 0..300 {
-            result = Some(p.process(&tone(0.01, i * FRAME), &s));
+        // Ends on a voiced frame.
+        for i in 0..290 {
+            result = Some(p.process(&syllables(-43.0, i), &s));
         }
         assert!(p.agc_gain_db() > 5.0);
-        let expected = level_db(&tone(0.01, 0));
+        let expected = level_db(&syllables(-43.0, 289));
         assert!((result.unwrap().level_db - expected).abs() < 1.0);
     }
 
@@ -452,6 +462,84 @@ mod tests {
         }
     }
 
+    /// Sum of sines at `freqs` (amplitudes 1/n for the n-th entry), scaled to
+    /// an RMS level of `db` dBFS, starting at sample `offset`.
+    fn harmonic(freqs: &[f32], db: f32, offset: usize) -> [f32; FRAME] {
+        let power: f32 = (1..=freqs.len()).map(|n| 0.5 / (n * n) as f32).sum();
+        let scale = 10f32.powf(db / 20.0) / power.sqrt();
+        std::array::from_fn(|i| {
+            let t = (offset + i) as f32 / SAMPLE_RATE as f32;
+            freqs
+                .iter()
+                .enumerate()
+                .map(|(n, f)| (std::f32::consts::TAU * f * t).sin() / (n + 1) as f32)
+                .sum::<f32>()
+                * scale
+        })
+    }
+
+    /// Speech-like input for frame `i`: a 150 Hz buzz with harmonics at `db`
+    /// dBFS, 200 ms on and 100 ms of silence.
+    fn syllables(db: f32, i: usize) -> [f32; FRAME] {
+        let freqs: Vec<f32> = (1..=10).map(|n| 150.0 * n as f32).collect();
+        if i % 30 < 20 {
+            harmonic(&freqs, db, i * FRAME)
+        } else {
+            [0.0; FRAME]
+        }
+    }
+
+    /// AGC gain after each frame, with noise suppression and AGC on.
+    fn agc_gains(
+        threshold_db: f32,
+        signal: impl Fn(usize) -> [f32; FRAME],
+        frames: usize,
+    ) -> Vec<f32> {
+        let mut p = CapturePipeline::new().unwrap();
+        let s = CaptureSettings {
+            threshold_db,
+            ..Default::default()
+        };
+        assert!(s.noise_suppression && s.agc);
+        (0..frames)
+            .map(|i| {
+                p.process(&signal(i), &s);
+                p.agc_gain_db()
+            })
+            .collect()
+    }
+
+    /// A steady tone may raise the gain while the floor catches up with it
+    /// from -96 dB, then the gain is frozen.
+    fn assert_steady_tone_freezes_gain(signal: impl Fn(usize) -> [f32; FRAME]) {
+        let gains = agc_gains(-50.0, signal, 1000);
+        let last = gains[999];
+        assert!(last < 4.0, "{last}");
+        assert!(
+            gains[199..].iter().all(|&g| g == last),
+            "{} -> {last}",
+            gains[199]
+        );
+    }
+
+    #[test]
+    fn steady_buzz_does_not_raise_gain_with_noise_suppression() {
+        let freqs: Vec<f32> = (1..=6).map(|n| 120.0 * n as f32).collect();
+        assert_steady_tone_freezes_gain(|i| harmonic(&freqs, -56.0, i * FRAME));
+    }
+
+    #[test]
+    fn steady_whine_does_not_raise_gain_with_noise_suppression() {
+        assert_steady_tone_freezes_gain(|i| harmonic(&[1000.0], -63.0, i * FRAME));
+    }
+
+    #[test]
+    fn quiet_syllables_raise_gain_with_noise_suppression() {
+        // Below the threshold, so only RNNoise marks it as speech.
+        let gain = agc_gains(-35.0, |i| syllables(-45.0, i), 1000)[999];
+        assert!(gain > 5.0, "{gain}");
+    }
+
     #[test]
     fn agc_starts_from_zero_when_switched_back_on() {
         let mut p = CapturePipeline::new().unwrap();
@@ -461,10 +549,10 @@ mod tests {
             ..settings()
         };
         for i in 0..300 {
-            p.process(&tone(0.01, i * FRAME), &on);
+            p.process(&syllables(-43.0, i), &on);
         }
         assert!(p.agc_gain_db() > 5.0);
-        p.process(&tone(0.01, 300 * FRAME), &no_agc());
+        p.process(&syllables(-43.0, 300), &no_agc());
         // Below the threshold, so not AGC speech: the gain cannot move.
         p.process(&tone(0.0001, 301 * FRAME), &on);
         assert_eq!(p.agc_gain_db(), 0.0);

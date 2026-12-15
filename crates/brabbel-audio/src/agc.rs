@@ -13,6 +13,10 @@
 //!
 //! The processor is never a passthrough: even at 0 dB it limits peaks and
 //! replaces non-finite samples. Callers must skip it when the AGC is off.
+//!
+//! [`NoiseFloor`] tracks the background level, so that the caller can
+//! refuse to count steady tones (hum, whine) as speech: a frame must stand
+//! [`AGC_FLOOR_MARGIN_DB`] above the floor.
 
 use crate::{FRAME, level_db};
 
@@ -21,6 +25,53 @@ pub const AGC_TARGET_DB: f32 = -20.0;
 const FALL_DB_PER_FRAME: f32 = 2.0;
 const RISE_DB_PER_FRAME: f32 = 0.06;
 const PEAK_LIMIT: f32 = 0.98;
+
+/// How far above the noise floor a frame must be to count as AGC speech.
+pub const AGC_FLOOR_MARGIN_DB: f32 = 10.0;
+const FLOOR_INITIAL_DB: f32 = -96.0;
+/// Reaches a steady tone within about 1-2 s; a word gap pulls it down again.
+const FLOOR_RISE_DB_PER_FRAME: f32 = 0.5;
+
+/// Slow tracker of the background level in dBFS: it follows a falling level
+/// at once and rises by at most [`FLOOR_RISE_DB_PER_FRAME`] per frame.
+pub struct NoiseFloor {
+    floor_db: f32,
+}
+
+impl Default for NoiseFloor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NoiseFloor {
+    pub fn new() -> Self {
+        Self {
+            floor_db: FLOOR_INITIAL_DB,
+        }
+    }
+
+    pub fn floor_db(&self) -> f32 {
+        self.floor_db
+    }
+
+    /// Feeds one frame's level in dBFS.
+    pub fn update(&mut self, level_db: f32) {
+        if level_db.is_nan() {
+            return;
+        }
+        self.floor_db = if level_db < self.floor_db {
+            level_db
+        } else {
+            level_db.min(self.floor_db + FLOOR_RISE_DB_PER_FRAME)
+        };
+    }
+
+    /// Whether `level_db` stands clearly above the floor.
+    pub fn is_above(&self, level_db: f32) -> bool {
+        level_db >= self.floor_db + AGC_FLOOR_MARGIN_DB
+    }
+}
 
 /// Automatic gain control state. See the module documentation.
 pub struct Agc {
@@ -252,6 +303,40 @@ mod tests {
         amps = vec![0.01 * 10f32.powf(4.0 / 20.0); 3];
         assert_smooth(&mut agc, &amps);
         assert!(agc.gain_db() < high - 1.0, "{high} -> {}", agc.gain_db());
+    }
+
+    #[test]
+    fn floor_follows_down_at_once() {
+        let mut floor = NoiseFloor::new();
+        for _ in 0..1000 {
+            floor.update(-40.0);
+        }
+        floor.update(-70.0);
+        assert_eq!(floor.floor_db(), -70.0);
+    }
+
+    #[test]
+    fn floor_rises_at_the_configured_rate() {
+        let mut floor = NoiseFloor::new();
+        assert_eq!(floor.floor_db(), FLOOR_INITIAL_DB);
+        for n in 1..=10 {
+            floor.update(-20.0);
+            let expected = FLOOR_INITIAL_DB + FLOOR_RISE_DB_PER_FRAME * n as f32;
+            assert!((floor.floor_db() - expected).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn floor_converges_on_a_steady_level() {
+        let mut floor = NoiseFloor::new();
+        // 2 s of a steady level 40 dB above the start.
+        for _ in 0..200 {
+            floor.update(-56.0);
+        }
+        assert_eq!(floor.floor_db(), -56.0);
+        assert!(!floor.is_above(-56.0));
+        assert!(!floor.is_above(-56.0 + AGC_FLOOR_MARGIN_DB - 0.1));
+        assert!(floor.is_above(-56.0 + AGC_FLOOR_MARGIN_DB));
     }
 
     fn assert_smooth(agc: &mut Agc, amplitudes: &[f32]) {

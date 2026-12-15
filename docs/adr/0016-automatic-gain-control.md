@@ -29,10 +29,15 @@ the output is bit-identical to the input.
 
 Speech-only adaptation: the gain adapts only on frames the caller marks
 as speech: with noise suppression on, an RNNoise voice probability of at
-least 0.5; with it off, a pre-AGC level at or above the threshold. On all
-other frames, including the hold frames after speech that are still sent,
-the gain is frozen. It adapts while you speak and does not raise the
-gain while you are silent.
+least 0.5; with it off, a pre-AGC level at or above the threshold. In
+both cases the pre-AGC level must also stand at least 10 dB above a slow
+noise floor, which follows a falling level at once and rises by 0.5 dB
+per frame, because RNNoise rates steady tones such as hum or a whine as
+voice. A steady sound that starts during a pause can therefore raise the
+gain by a few dB before it is recognised as steady; the gain then stays
+frozen. On all other frames, including the hold frames after speech that
+are still sent, the gain is frozen. It adapts while you speak and does
+not raise the gain while you are silent.
 
 Parameters:
 

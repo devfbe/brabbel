@@ -13,7 +13,7 @@ pub mod devices;
 mod engine;
 mod playback;
 
-pub use agc::{AGC_TARGET_DB, Agc};
+pub use agc::{AGC_FLOOR_MARGIN_DB, AGC_TARGET_DB, Agc, NoiseFloor};
 pub use backend::StreamTargets;
 pub use capture::{CapturePipeline, CaptureSettings, FrameResult, TransmitMode};
 pub use engine::{AudioControls, AudioEngine, AudioError, AudioEvent, AudioMeter};
