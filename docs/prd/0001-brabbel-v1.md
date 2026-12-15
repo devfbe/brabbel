@@ -49,6 +49,19 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
 12. **Push-to-talk** as an alternative to voice activation, with a global
     shortcut through the desktop portal (added after the first draft, see
     ADR 0011).
+13. **Identity management** (added after the first draft, see ADR 0012):
+    show, export and import the client certificate (including from the
+    official Mumble client), with a backup before every replacement, and
+    register the user name on a server.
+14. **Automatic reconnect** with backoff after a lost connection, restoring
+    channel, mute and deafen (ADR 0015).
+15. **Per-user audio settings**: volume, local mute and hidden chat per
+    user, remembered by certificate.
+16. **Desktop notifications**, a tray icon and keep-running when the window
+    is closed (ADR 0013).
+17. **A tidier channel tree**: people badges, collapsed empty branches,
+    an "All / With people" filter, a channel info card and initial avatars with
+    a talking ring (ADR 0014 for how descriptions and pictures are fetched).
 
 ## Non-goals (v1)
 
@@ -60,7 +73,7 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
   overlay, recording.
 - Server administration: ACL editor, ban list, user registration management,
   channel creation/editing.
-- Avatars (textures) and user comments.
+- Avatar pictures (textures) and user comments.
 
 ## Anti-goals
 
@@ -83,5 +96,4 @@ The release fails, even if all features work, if:
 
 ## Release scope beyond v1 (not committed)
 
-Whisper targets, per-user volume, user comments and avatars, desktop
-notifications for chat, tray icon, Flatpak packaging.
+Whisper targets, avatar pictures and user comments, Flatpak packaging.

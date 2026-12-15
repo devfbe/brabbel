@@ -16,8 +16,12 @@
     <ul>
       <li>Low-latency Opus voice over encrypted UDP, with TCP fallback</li>
       <li>Voice activation with noise suppression, or push-to-talk with a global shortcut</li>
-      <li>Channel tree with live talking indicators</li>
-      <li>Text chat in the current channel</li>
+      <li>Channel tree with live talking indicators, people badges and a "With people" filter</li>
+      <li>Text chat in channels and private conversations, with formatting and pictures</li>
+      <li>Per-user volume, local mute and hidden chat</li>
+      <li>Automatic reconnect</li>
+      <li>Notifications and a tray icon, so a call can go on in the background</li>
+      <li>Export and import your identity, including from the official Mumble client</li>
       <li>Server certificates are pinned on first use</li>
     </ul>
   </description>

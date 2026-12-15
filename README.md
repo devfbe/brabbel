@@ -28,7 +28,23 @@ small and looks at home on a modern GNOME desktop.
 - **PipeWire native** capture and playback, with a jitter buffer and packet
   loss concealment per speaker
 - **Channel tree** with live talking indicators, mute and deafen state;
-  click a channel to join it
+  click a channel to join it. Avatars get a talking ring, branches show
+  how many people are in them, empty branches collapse to "· N channels"
+  and runs of empty channels are folded. A filter switches between "All"
+  and "With people", and the ℹ button opens a channel info card with its
+  header image, description and links to copy
+- **Per-user audio**: click a user for a card with volume (0–200 %),
+  "Mute for me" and "Hide chat messages". The settings are remembered by
+  certificate, so they survive a name change; users without a certificate
+  get session-only settings
+- **Automatic reconnect** with backoff (1 s up to 30 s): a banner offers
+  "Reconnect Now" and "Cancel", and brabbel rejoins your channel and
+  restores mute and deafen. It stops on errors that retrying cannot fix,
+  such as a wrong password or a ban
+- **Notifications** for private messages and mentions by default, optional
+  for every channel message and for joins, by default only while the window
+  is not focused; a **tray icon** and **keep running when the window is
+  closed** keep a call going in the background
 - **Chat** in the current channel and **private conversations** with
   single users, each in its own tab
 - **Formatting and pictures** like the official client: received messages
@@ -39,6 +55,12 @@ small and looks at home on a modern GNOME desktop.
 - **Certificates**: a client certificate is generated on first start, and
   server certificates are pinned on first use (trust on first use) with a
   clear warning when they change
+- **Identity**: Preferences (Ctrl+,) → Identity shows your certificate as
+  an identicon with its fingerprint. You can export it as `.p12`
+  (optionally with a password) and import one from the official Mumble
+  client or from a `.p12`, `.pfx` or `.pem` file. Every replacement asks
+  first and keeps a backup that you can restore. "Register on this
+  server…" in the session menu registers your name with your certificate
 - **GTK4 + libadwaita** interface with saved servers
 
 ## Non-goals
@@ -121,19 +143,46 @@ flatpak-builder --user --install-deps-from=flathub --force-clean \
 flatpak build-bundle repo brabbel-x86_64.flatpak io.github.devfbe.Brabbel
 ```
 
+## Using your Mumble identity
+
+Servers recognise a registered user by certificate, so to keep a name you
+registered with the official Mumble client, import its certificate:
+
+1. Open Preferences (Ctrl+,) → Identity → Import → From the Mumble Client.
+   brabbel reads the official client's settings only when you click this.
+2. Confirm the replacement. Your current identity is saved as a backup
+   first and can be restored on the same page.
+
+In the Flatpak the sandbox hides the official client's files, so a file
+chooser opens in `~/.config/Mumble/Mumble`; select the file there. If you
+exported the certificate from Mumble instead, use Import → From a File….
+
+If a server refuses a registered name because the certificate differs,
+brabbel explains it and offers this import. Nothing is sent to a server
+before you confirm.
+
+## Tray icon
+
+The tray icon uses the StatusNotifierItem protocol. On GNOME it needs the
+AppIndicator extension, otherwise brabbel runs without a tray icon. The
+Flatpak already has the permission
+`--talk-name=org.kde.StatusNotifierWatcher`; if you build your own
+manifest, add it.
+
 ## Files
 
 | path | contents |
 |---|---|
-| `$XDG_CONFIG_HOME/brabbel/config.toml` | saved servers and audio settings |
+| `$XDG_CONFIG_HOME/brabbel/config.toml` | saved servers, audio, notification and per-user settings |
 | `$XDG_DATA_HOME/brabbel/identity.pem` | your client certificate and key |
 | `$XDG_DATA_HOME/brabbel/known_servers.toml` | pinned server certificates |
 
 In the Flatpak, `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are
 `~/.var/app/io.github.devfbe.Brabbel/config` and `…/data`.
 
-Back up `identity.pem`: servers recognise registered users by this
-certificate.
+Back up `identity.pem` or use Export in Preferences: servers recognise
+registered users by this certificate. Replaced identities are kept as
+backups next to it.
 
 ## Project layout
 
