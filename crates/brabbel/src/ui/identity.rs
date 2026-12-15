@@ -19,11 +19,6 @@ pub type Done = Rc<dyn Fn()>;
 const MAX_IDENTITY_FILE_BYTES: u64 = 1024 * 1024;
 const EXPORT_FILE_NAME: &str = "brabbel-identity.p12";
 
-/// Whether the app runs in Flatpak, which hides the official client's files.
-fn in_flatpak() -> bool {
-    Path::new("/.flatpak-info").exists()
-}
-
 /// A clear text for a file that could not be turned into an identity.
 pub fn import_error_text(error: &IdentityError) -> String {
     match error {
@@ -285,7 +280,8 @@ pub fn restore(app: &Rc<App>, parent: &gtk::Widget, backup: IdentityBackup, done
 }
 
 pub fn import_from_mumble(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
-    if in_flatpak() {
+    // Flatpak hides the official client's files.
+    if crate::sandboxed() {
         // The portal grants access to the chosen file only.
         let dialog = gtk::FileDialog::builder()
             .title("Choose the Mumble Settings File")

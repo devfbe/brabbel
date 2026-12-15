@@ -16,6 +16,11 @@ use gtk::glib;
 
 pub const APP_ID: &str = "io.github.devfbe.Brabbel";
 
+/// Whether the app runs in Flatpak.
+pub fn sandboxed() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
 fn main() -> glib::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
