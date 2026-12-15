@@ -259,7 +259,9 @@ impl App {
     }
 
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::new(text));
+        // Texts can contain server-controlled names, so never markup.
+        self.toasts
+            .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     // Server list
