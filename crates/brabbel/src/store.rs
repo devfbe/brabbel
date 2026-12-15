@@ -334,12 +334,19 @@ impl Store {
         new.verify().map_err(std::io::Error::other)?;
         let backup = self.backup_current_identity()?;
         let pem = format!("{}{}", new.cert_pem, new.key_pem).replace("\r\n", "\n");
-        write_atomic(&self.identity_path(), pem.as_bytes(), Some(0o600))?;
+        if let Err(e) = write_atomic(&self.identity_path(), pem.as_bytes(), Some(0o600)) {
+            if let Some(backup) = &backup {
+                let _ = std::fs::remove_file(&backup.path);
+            }
+            return Err(e);
+        }
         let meta = IdentityMeta {
             source,
             since: SystemTime::now(),
         };
-        write_toml(&self.identity_meta_path(), &meta)?;
+        if let Err(e) = write_toml(&self.identity_meta_path(), &meta) {
+            tracing::warn!("could not write identity metadata: {e}");
+        }
         Ok(backup)
     }
 
@@ -455,6 +462,8 @@ fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("tmp");
+    // A stale temp file would keep its old mode.
+    let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     if let Some(mode) = mode {
@@ -683,6 +692,7 @@ mod tests {
         let result = store.replace_identity(&fixture_identity(), IdentitySource::File);
         std::fs::set_permissions(&store.data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_err());
+        assert!(store.identity_backups().is_empty());
         let current = store.load_or_create_identity().unwrap();
         assert_eq!(current.fingerprint().unwrap(), a.fingerprint().unwrap());
     }
@@ -739,5 +749,28 @@ mod tests {
             read_mumble_certificate(&path),
             Err(MumbleImportError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn failing_meta_write_does_not_fail_the_replacement() {
+        let (_dir, store) = store();
+        store.load_or_create_identity().unwrap();
+        std::fs::create_dir(store.identity_meta_path()).unwrap();
+        let b = fixture_identity();
+        assert!(store.replace_identity(&b, IdentitySource::File).is_ok());
+        let current = store.load_or_create_identity().unwrap();
+        assert_eq!(current.fingerprint().unwrap(), b.fingerprint().unwrap());
+    }
+
+    #[test]
+    fn stale_temp_file_does_not_loosen_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.data_dir).unwrap();
+        let tmp = store.identity_path().with_extension("tmp");
+        std::fs::write(&tmp, "old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&store.identity_path(), b"new", Some(0o600)).unwrap();
+        assert_eq!(mode(&store.identity_path()), 0o600);
     }
 }
