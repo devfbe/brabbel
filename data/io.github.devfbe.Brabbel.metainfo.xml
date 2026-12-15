@@ -66,6 +66,15 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.1" date="2026-12-15">
+      <description>
+        <ul>
+          <li>Audio and the device list come back on their own after PipeWire restarts</li>
+          <li>Unplugging a headset gives one notice for microphone and output together</li>
+          <li>A missing device is announced once, not again on every reconnect</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-15">
       <description>
         <p>Everyday features and audio devices.</p>

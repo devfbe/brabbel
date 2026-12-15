@@ -106,10 +106,10 @@ as artifacts.
 
 ```sh
 # Debian 13 (trixie) and newer
-sudo apt install ./brabbel_0.2.0-1_amd64.deb
+sudo apt install ./brabbel_0.2.1-1_amd64.deb
 
 # Fedora 45 and newer
-sudo dnf install ./brabbel-0.2.0-1.x86_64.rpm
+sudo dnf install ./brabbel-0.2.1-1.x86_64.rpm
 
 # Flatpak: the GNOME runtime comes from Flathub
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
