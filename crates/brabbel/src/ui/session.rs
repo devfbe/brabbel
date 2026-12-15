@@ -955,7 +955,7 @@ impl AudioSettingsView {
             .active(true)
             .build();
         let agc = adw::SwitchRow::builder()
-            .title("Automatic gain")
+            .title("Automatic Gain")
             .subtitle("Raises a quiet microphone while you speak")
             .active(true)
             .build();
@@ -973,7 +973,7 @@ impl AudioSettingsView {
             .css_classes(["dim-label"])
             .build();
         let agc_max_gain_row = adw::ActionRow::builder()
-            .title("Maximum amplification")
+            .title("Maximum Amplification")
             .build();
         agc_max_gain_row.add_suffix(&agc_max_gain);
         agc_max_gain_row.add_suffix(&agc_max_gain_label);
