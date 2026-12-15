@@ -54,6 +54,10 @@ pub enum SessionAction {
     ToggleChannel(u32),
     /// The page recorded an unfolded run; the tree needs a rebuild.
     Unfold(u32),
+    /// "Now" in the reconnect banner.
+    ReconnectNow,
+    /// "Cancel" in the reconnect banner.
+    CancelReconnect,
     Disconnect,
 }
 
@@ -69,7 +73,9 @@ pub struct SessionPage {
     talk: gtk::Button,
     mute: gtk::ToggleButton,
     deaf: gtk::ToggleButton,
+    voice_bar: gtk::Box,
     audio: AudioSettingsView,
+    reconnect: ReconnectBanner,
     /// Avatars of user rows, for in-place talking updates.
     user_avatars: RefCell<HashMap<u32, gtk::Widget>>,
     /// Manual expansion choices for this session, by channel id.
@@ -211,8 +217,10 @@ impl SessionPage {
             }
         });
 
+        let reconnect = ReconnectBanner::new();
         let content = adw::ToolbarView::new();
         content.add_top_bar(&chat_header);
+        content.add_top_bar(&reconnect.revealer);
         content.set_content(Some(&chat.widget));
 
         let split = adw::OverlaySplitView::builder()
@@ -282,7 +290,9 @@ impl SessionPage {
             talk,
             mute,
             deaf,
+            voice_bar,
             audio,
+            reconnect,
             user_avatars: RefCell::new(HashMap::new()),
             expanded,
             unfolded: Rc::new(RefCell::new(HashSet::new())),
@@ -307,6 +317,14 @@ impl SessionPage {
     ) {
         let action = on_action.clone();
         disconnect.connect_clicked(move |_| action(SessionAction::Disconnect));
+        let action = on_action.clone();
+        self.reconnect
+            .now
+            .connect_clicked(move |_| action(SessionAction::ReconnectNow));
+        let action = on_action.clone();
+        self.reconnect
+            .cancel
+            .connect_clicked(move |_| action(SessionAction::CancelReconnect));
 
         let action = on_action.clone();
         let split_view = split.clone();
@@ -424,6 +442,7 @@ impl SessionPage {
         *self.address.borrow_mut() = (server.host.clone(), server.port);
         self.close_channel_info();
         self.close_user_card();
+        self.hide_reconnecting();
         self.updating.set(true);
         self.with_people
             .set_active(filter == TreeFilter::WithPeople);
@@ -441,6 +460,30 @@ impl SessionPage {
         self.set_self_state(false, false);
         self.set_level(-96.0);
         self.set_transmitting(false);
+    }
+
+    /// Shows the reconnect banner and greys out what needs a connection.
+    /// `seconds` is the time to the next attempt, 0 while it runs.
+    pub fn show_reconnecting(&self, seconds: u32, attempt: u32) {
+        self.reconnect
+            .label
+            .set_label(&reconnect_text(seconds, attempt));
+        self.reconnect.now.set_sensitive(seconds > 0);
+        self.reconnect.revealer.set_reveal_child(true);
+        self.set_status("Disconnected");
+        self.set_connected_widgets_sensitive(false);
+    }
+
+    pub fn hide_reconnecting(&self) {
+        self.reconnect.revealer.set_reveal_child(false);
+        self.set_connected_widgets_sensitive(true);
+    }
+
+    /// The tree (and its cards), the voice controls and the composer.
+    fn set_connected_widgets_sensitive(&self, sensitive: bool) {
+        self.sidebar_body.set_sensitive(sensitive);
+        self.voice_bar.set_sensitive(sensitive);
+        self.chat.set_composer_sensitive(sensitive);
     }
 
     pub fn set_status(&self, status: &str) {
@@ -677,6 +720,58 @@ impl SessionPage {
     }
 }
 
+fn reconnect_text(seconds: u32, attempt: u32) -> String {
+    if seconds == 0 {
+        format!("Connection lost. Reconnecting … (attempt {attempt})")
+    } else {
+        format!("Connection lost. Reconnecting in {seconds} s … (attempt {attempt})")
+    }
+}
+
+/// A banner with two buttons; `adw::Banner` has room for only one.
+struct ReconnectBanner {
+    revealer: gtk::Revealer,
+    label: gtk::Label,
+    now: gtk::Button,
+    cancel: gtk::Button,
+}
+
+impl ReconnectBanner {
+    fn new() -> Self {
+        let label = gtk::Label::builder()
+            .hexpand(true)
+            .wrap(true)
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        let now = gtk::Button::builder()
+            .label("Now")
+            .valign(gtk::Align::Center)
+            .build();
+        let cancel = gtk::Button::builder()
+            .label("Cancel")
+            .valign(gtk::Align::Center)
+            .build();
+        let content = gtk::Box::builder()
+            .spacing(6)
+            .css_classes(["reconnect-banner"])
+            .build();
+        content.append(&label);
+        content.append(&now);
+        content.append(&cancel);
+        let revealer = gtk::Revealer::builder()
+            .child(&content)
+            .reveal_child(false)
+            .build();
+        Self {
+            revealer,
+            label,
+            now,
+            cancel,
+        }
+    }
+}
+
 /// Maps dBFS to the 0..1 range of the level bars.
 fn meter_value(db: f64) -> f64 {
     ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
@@ -841,5 +936,17 @@ mod tests {
         assert_eq!(super::meter_value(-96.0), 0.0);
         assert_eq!(super::meter_value(-40.0), 0.5);
         assert_eq!(super::meter_value(3.0), 1.0);
+    }
+
+    #[test]
+    fn reconnect_banner_text() {
+        assert_eq!(
+            super::reconnect_text(4, 3),
+            "Connection lost. Reconnecting in 4 s … (attempt 3)"
+        );
+        assert_eq!(
+            super::reconnect_text(0, 1),
+            "Connection lost. Reconnecting … (attempt 1)"
+        );
     }
 }

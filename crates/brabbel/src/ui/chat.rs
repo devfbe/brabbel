@@ -46,6 +46,9 @@ pub enum ChatAction {
 
 struct Conversation {
     target: Cell<TextTarget>,
+    /// A private conversation whose user could not be found after a
+    /// reconnect: readable, but its session id may belong to someone else.
+    detached: Cell<bool>,
     page: adw::TabPage,
     list: gtk::ListBox,
     scroll: gtk::ScrolledWindow,
@@ -58,6 +61,7 @@ pub struct ChatView {
     tab_bar: adw::TabBar,
     /// The channel conversation comes first and is never closed.
     conversations: RefCell<Vec<Rc<Conversation>>>,
+    composer: adw::Clamp,
     entry: gtk::Entry,
     send: gtk::Button,
     attach: gtk::Button,
@@ -159,6 +163,7 @@ impl ChatView {
             tabs,
             tab_bar,
             conversations: RefCell::new(Vec::new()),
+            composer: composer_clamp,
             entry,
             send,
             attach,
@@ -286,6 +291,7 @@ impl ChatView {
         page.set_icon(Some(&gio::ThemedIcon::new(icon)));
         let conversation = Rc::new(Conversation {
             target: Cell::new(target),
+            detached: Cell::new(false),
             page,
             list,
             scroll,
@@ -300,7 +306,7 @@ impl ChatView {
             TextTarget::Channel(_) => conversations.first().cloned(),
             TextTarget::User(_) => conversations
                 .iter()
-                .find(|c| c.target.get() == target)
+                .find(|c| c.target.get() == target && !c.detached.get())
                 .cloned(),
         }
     }
@@ -364,6 +370,44 @@ impl ChatView {
         self.on_selection_changed();
     }
 
+    pub fn set_composer_sensitive(&self, sensitive: bool) {
+        self.composer.set_sensitive(sensitive);
+    }
+
+    /// The users of the private conversations that can still send.
+    pub fn private_sessions(&self) -> Vec<u32> {
+        self.conversations
+            .borrow()
+            .iter()
+            .filter(|c| !c.detached.get())
+            .filter_map(|c| match c.target.get() {
+                TextTarget::User(session) => Some(session),
+                TextTarget::Channel(_) => None,
+            })
+            .collect()
+    }
+
+    /// Moves private conversations to the new sessions of their users after
+    /// a reconnect, as `(old, new)` pairs. A conversation without a new
+    /// session stays readable but can no longer send.
+    pub fn retarget_private(&self, moves: &[(u32, Option<u32>)]) {
+        // Looked up before any change, so a new id that was another
+        // conversation's old id cannot be confused with it.
+        let found: Vec<_> = moves
+            .iter()
+            .filter_map(|&(old, new)| Some((self.conversation(TextTarget::User(old))?, new)))
+            .collect();
+        for (conversation, new) in found {
+            match new {
+                Some(session) => conversation.target.set(TextTarget::User(session)),
+                None => {
+                    conversation.detached.set(true);
+                    self.append_left(&conversation, &conversation.page.title());
+                }
+            }
+        }
+    }
+
     /// Opens (or switches to) the private conversation with a user.
     pub fn open_private(&self, session: u32, name: &str) {
         let conversation = self.private(session, name);
@@ -411,9 +455,13 @@ impl ChatView {
     /// Tells an open private conversation that its user is gone.
     pub fn user_left(&self, session: u32, name: &str) {
         if let Some(conversation) = self.conversation(TextTarget::User(session)) {
-            let text = rich_text::escape(&format!("{name} left the server"));
-            self.append(&conversation, None, &text, false);
+            self.append_left(&conversation, name);
         }
+    }
+
+    fn append_left(&self, conversation: &Conversation, name: &str) {
+        let text = rich_text::escape(&format!("{name} left the server"));
+        self.append(conversation, None, &text, false);
     }
 
     fn append(&self, conversation: &Conversation, sender: Option<&str>, html: &str, own: bool) {
@@ -437,6 +485,10 @@ impl ChatView {
         let Some(conversation) = self.selected() else {
             return;
         };
+        if conversation.detached.get() {
+            self.error("This user is no longer on the server".into());
+            return;
+        }
         let target = conversation.target.get();
         let text = self.entry.text().trim().to_string();
         let attachment = self.attachment.borrow().clone();

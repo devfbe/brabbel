@@ -1,0 +1,355 @@
+//! Automatic reconnect after a lost connection (ADR 0015).
+//!
+//! Every wait and every attempt runs in its own app generation. Timers and the
+//! network monitor act only while the retry still belongs to the generation
+//! they were started in, so a cancel, a new connection or quitting stops them.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use brabbel_session::{Command, SessionError, User};
+use gtk::{gio, glib, prelude::*};
+
+use super::{App, Connection, channel_name};
+use crate::store::ServerEntry;
+
+const MAX_DELAY_SECS: u64 = 30;
+const TICK: Duration = Duration::from_secs(1);
+
+/// Delays between reconnect attempts: 1, 2, 4, 8, 16, then 30 s for ever.
+#[derive(Debug, Default)]
+pub struct Backoff {
+    attempt: u32,
+}
+
+impl Backoff {
+    /// The wait before the next attempt; counts that attempt.
+    pub fn next_delay(&mut self) -> Duration {
+        let secs = 1u64
+            .checked_shl(self.attempt)
+            .unwrap_or(u64::MAX)
+            .min(MAX_DELAY_SECS);
+        self.attempt = self.attempt.saturating_add(1);
+        Duration::from_secs(secs)
+    }
+
+    /// The number of the attempt the last delay led to (1 for the first).
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+}
+
+/// The state of an automatic reconnect, from the lost connection until the
+/// session is back or the user gives up.
+pub struct Retry {
+    /// The app generation of the current wait or attempt.
+    pub generation: u64,
+    pub backoff: Backoff,
+    /// The channel the user was in.
+    pub channel: Option<u32>,
+    pub muted: bool,
+    pub deafened: bool,
+    pub index: usize,
+    pub entry: ServerEntry,
+    pub password: Option<String>,
+    /// The partners of open private conversations.
+    pub peers: Vec<Peer>,
+}
+
+impl Retry {
+    /// Whether this retry still belongs to the app's current generation.
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
+/// A private chat partner of the lost connection.
+pub struct Peer {
+    pub session: u32,
+    pub name: String,
+    pub hash: Option<String>,
+}
+
+/// The session of `peer` after a reconnect: the user with the same
+/// certificate, or for a peer without one, the user without a certificate
+/// and the same name. Session ids alone may belong to someone else by now.
+pub fn find_peer(peer: &Peer, users: &BTreeMap<u32, User>) -> Option<u32> {
+    users
+        .values()
+        .find(|user| match &peer.hash {
+            Some(hash) => user.hash.as_ref() == Some(hash),
+            None => user.hash.is_none() && user.name == peer.name,
+        })
+        .map(|user| user.session)
+}
+
+/// Whether a session that ended with `err` should be reconnected.
+pub fn should_reconnect(was_connected: bool, user_initiated: bool, err: &SessionError) -> bool {
+    was_connected && !user_initiated && err.is_transient()
+}
+
+impl App {
+    /// Starts the next attempt at once when the network comes back.
+    pub(super) fn watch_network(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gio::NetworkMonitor::default().connect_network_changed(move |_, available| {
+            if available && let Some(app) = weak.upgrade() {
+                app.reconnect_now();
+            }
+        });
+    }
+
+    /// Whether the connection that ended with `err` is to be reconnected.
+    pub(super) fn reconnects_after(&self, conn: &Connection, err: &SessionError) -> bool {
+        // An attempt belongs to a session that had been connected.
+        let was_connected = conn.own.is_some() || self.retry.borrow().is_some();
+        // The user's own disconnect bumps the generation first, so its end
+        // never arrives here.
+        should_reconnect(was_connected, false, err)
+    }
+
+    /// Waits for the next attempt after `conn` was lost or an attempt failed.
+    pub(super) fn wait_for_reconnect(self: &Rc<Self>, conn: &Connection) {
+        for session in &conn.talking {
+            self.session.set_talking(*session, false);
+        }
+        self.session.set_level(-96.0);
+        self.session.set_transmitting(false);
+
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let seconds = {
+            let mut retry = self.retry.borrow_mut();
+            let retry = retry.get_or_insert_with(|| Retry {
+                generation,
+                backoff: Backoff::default(),
+                channel: conn.own_channel(),
+                muted: conn.muted,
+                deafened: conn.deafened,
+                index: conn.index,
+                entry: conn.entry.clone(),
+                password: conn.password.clone(),
+                peers: self
+                    .session
+                    .chat
+                    .private_sessions()
+                    .into_iter()
+                    .filter_map(|s| conn.model.users.get(&s))
+                    .map(|user| Peer {
+                        session: user.session,
+                        name: user.name.clone(),
+                        hash: user.hash.clone(),
+                    })
+                    .collect(),
+            });
+            retry.generation = generation;
+            retry.backoff.next_delay().as_secs() as u32
+        };
+        tracing::info!(seconds, "connection lost, reconnecting");
+        self.reconnect_tick(generation, seconds);
+    }
+
+    /// Counts the wait of `generation` down and starts the attempt at zero.
+    fn reconnect_tick(self: &Rc<Self>, generation: u64, remaining: u32) {
+        let current = self.generation.get();
+        let attempt = match self.retry.borrow().as_ref() {
+            Some(retry) if generation == current && retry.is_current(current) => {
+                retry.backoff.attempt()
+            }
+            _ => return,
+        };
+        if remaining == 0 {
+            self.reconnect_now();
+            return;
+        }
+        self.session.show_reconnecting(remaining, attempt);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(TICK, move || {
+            if let Some(app) = weak.upgrade() {
+                app.reconnect_tick(generation, remaining - 1);
+            }
+        });
+    }
+
+    /// Starts the next attempt now, unless there is no wait or an attempt is
+    /// already under way.
+    pub(super) fn reconnect_now(self: &Rc<Self>) {
+        if self.conn.borrow().is_some() {
+            return;
+        }
+        let (index, entry, password, attempt) = match self.retry.borrow().as_ref() {
+            Some(retry) if retry.is_current(self.generation.get()) => (
+                retry.index,
+                retry.entry.clone(),
+                retry.password.clone(),
+                retry.backoff.attempt(),
+            ),
+            _ => return,
+        };
+        tracing::info!(attempt, "reconnecting");
+        self.session.show_reconnecting(0, attempt);
+        let generation = self.start_session(index, entry, password);
+        if let Some(retry) = self.retry.borrow_mut().as_mut() {
+            retry.generation = generation;
+        }
+    }
+
+    /// Brings back the channel, self-mute, self-deafen and the private
+    /// conversations of the lost connection.
+    pub(super) fn finish_reconnect(&self, retry: Retry) {
+        self.session.hide_reconnecting();
+        let muted = retry.muted || retry.deafened;
+        self.controls.set_muted(muted);
+        self.controls.set_deafened(retry.deafened);
+        self.session.set_self_state(muted, retry.deafened);
+        let (back_in, moves) = {
+            let conn = self.conn.borrow();
+            let Some(conn) = conn.as_ref() else { return };
+            if retry.deafened {
+                conn.handle.send(Command::SetSelfDeaf(true));
+            } else if retry.muted {
+                conn.handle.send(Command::SetSelfMute(true));
+            }
+            let channel = retry.channel.and_then(|id| conn.model.channels.get(&id));
+            if let Some(channel) = channel
+                && conn.own_channel() != Some(channel.id)
+            {
+                conn.handle.send(Command::JoinChannel(channel.id));
+            }
+            let moves: Vec<_> = retry
+                .peers
+                .iter()
+                .map(|peer| (peer.session, find_peer(peer, &conn.model.users)))
+                .collect();
+            (channel.map(|c| channel_name(c).to_string()), moves)
+        };
+        self.session.chat.retarget_private(&moves);
+        self.toast(&match back_in {
+            Some(name) => format!("Back in {name}"),
+            None => "Reconnected".to_string(),
+        });
+    }
+
+    /// Gives up reconnecting, if brabbel was.
+    pub(super) fn end_reconnect(&self) {
+        self.retry.borrow_mut().take();
+        self.session.hide_reconnecting();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brabbel_session::RejectType;
+
+    #[test]
+    fn backoff_sequence() {
+        let mut backoff = Backoff::default();
+        assert_eq!(backoff.attempt(), 0);
+        let delays: Vec<u64> = (0..8).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(backoff.attempt(), 8);
+    }
+
+    #[test]
+    fn reconnect_only_after_transient_loss() {
+        let transient = [
+            SessionError::ConnectionLost("reset".into()),
+            SessionError::Timeout,
+            SessionError::Connect("refused".into()),
+            SessionError::Resolve("example.org".into()),
+            SessionError::TlsIo("eof".into()),
+        ];
+        let permanent = [
+            SessionError::Rejected {
+                kind: RejectType::WrongServerPw,
+                reason: "wrong password".into(),
+            },
+            SessionError::Kicked {
+                by: None,
+                reason: None,
+                ban: false,
+            },
+            SessionError::Tls("bad certificate".into()),
+            SessionError::TlsSetup("no key".into()),
+            SessionError::ServerTooOld("1.4.0".into()),
+            SessionError::Protocol("garbage".into()),
+            SessionError::UntrustedCertificate {
+                fingerprint: [1; 32],
+                pinned: Some([2; 32]),
+            },
+        ];
+        for err in &transient {
+            assert!(should_reconnect(true, false, err), "{err:?}");
+            assert!(!should_reconnect(false, false, err), "{err:?}");
+            assert!(!should_reconnect(true, true, err), "{err:?}");
+            assert!(!should_reconnect(false, true, err), "{err:?}");
+        }
+        for err in &permanent {
+            for was_connected in [false, true] {
+                for user_initiated in [false, true] {
+                    assert!(
+                        !should_reconnect(was_connected, user_initiated, err),
+                        "{err:?} {was_connected} {user_initiated}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stale_retry_is_ignored() {
+        let retry = Retry {
+            generation: 4,
+            backoff: Backoff::default(),
+            channel: Some(3),
+            muted: true,
+            deafened: false,
+            index: 0,
+            entry: ServerEntry {
+                name: "Test".into(),
+                host: "localhost".into(),
+                port: 64738,
+                username: "me".into(),
+            },
+            password: None,
+            peers: Vec::new(),
+        };
+        assert!(!retry.is_current(5));
+        assert!(retry.is_current(4));
+    }
+
+    fn user(session: u32, name: &str, hash: Option<&str>) -> User {
+        User {
+            session,
+            name: name.into(),
+            hash: hash.map(Into::into),
+            ..User::default()
+        }
+    }
+
+    #[test]
+    fn private_chats_follow_their_peer() {
+        let users: BTreeMap<u32, User> = [
+            user(1, "Bob", None),
+            user(2, "Alice", Some("aa")),
+            user(3, "Carol", Some("cc")),
+        ]
+        .into_iter()
+        .map(|u| (u.session, u))
+        .collect();
+        let peer = |session, name: &str, hash: Option<&str>| Peer {
+            session,
+            name: name.into(),
+            hash: hash.map(Into::into),
+        };
+        // By certificate, also under a new name and session.
+        assert_eq!(find_peer(&peer(7, "Alicia", Some("aa")), &users), Some(2));
+        // Without a certificate, by name, but never someone with one.
+        assert_eq!(find_peer(&peer(2, "Bob", None), &users), Some(1));
+        assert_eq!(find_peer(&peer(2, "Carol", None), &users), None);
+        // A certificate that is gone is not replaced by the name.
+        assert_eq!(find_peer(&peer(3, "Carol", Some("dd")), &users), None);
+    }
+}

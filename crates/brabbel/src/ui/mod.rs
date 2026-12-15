@@ -6,6 +6,7 @@ mod channel_info;
 mod chat;
 mod dialogs;
 mod push_to_talk;
+mod reconnect;
 mod server_list;
 mod session;
 mod tree;
@@ -30,6 +31,7 @@ use gtk::{gio, glib};
 use crate::html::to_plain_text;
 use crate::store::{Config, ServerEntry, Store, UserPrefs};
 use push_to_talk::{PortalEvent, PushToTalkPortal};
+use reconnect::Retry;
 use server_list::{ServerAction, ServerListPage};
 use session::{SessionAction, SessionPage};
 use user_card::UserCardInfo;
@@ -97,6 +99,8 @@ pub struct App {
     /// Bound on first use of push-to-talk, then kept for the app's lifetime.
     push_to_talk: RefCell<Option<PushToTalkPortal>>,
     conn: RefCell<Option<Connection>>,
+    /// Set from a lost connection until it is back or given up (ADR 0015).
+    retry: RefCell<Option<Retry>>,
     generation: Cell<u64>,
     save_pending: Cell<bool>,
 }
@@ -160,6 +164,7 @@ impl App {
                 controls,
                 push_to_talk: RefCell::new(None),
                 conn: RefCell::new(None),
+                retry: RefCell::new(None),
                 generation: Cell::new(0),
                 save_pending: Cell::new(false),
             }
@@ -215,6 +220,7 @@ impl App {
             }
             glib::Propagation::Proceed
         });
+        self.watch_network();
 
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(METER_INTERVAL, move || match weak.upgrade() {
@@ -335,6 +341,24 @@ impl App {
         };
         self.disconnect();
 
+        self.controls.set_muted(false);
+        self.controls.set_deafened(false);
+        self.controls.set_loopback(false);
+        let audio = self.config.borrow().audio.clone();
+        let filter = self.config.borrow().tree_filter;
+        self.session.reset(&entry, &audio, filter);
+        self.servers.borrow().set_connecting(Some(index));
+        self.start_session(index, entry, password);
+    }
+
+    /// Starts a session for the server at `index` and routes its events in a
+    /// new generation, which it returns.
+    fn start_session(
+        self: &Rc<Self>,
+        index: usize,
+        entry: ServerEntry,
+        password: Option<String>,
+    ) -> u64 {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
 
@@ -343,15 +367,7 @@ impl App {
         config.identity = self.identity.clone();
         config.pinned_fingerprint = self.store.pinned_fingerprint(&entry);
         let session = brabbel_session::start(config, &self.runtime);
-
-        self.controls.set_muted(false);
-        self.controls.set_deafened(false);
-        self.controls.set_loopback(false);
         self.forget_session_prefs();
-        let audio = self.config.borrow().audio.clone();
-        let filter = self.config.borrow().tree_filter;
-        self.session.reset(&entry, &audio, filter);
-        self.servers.borrow().set_connecting(Some(index));
 
         *self.conn.borrow_mut() = Some(Connection {
             index,
@@ -384,12 +400,14 @@ impl App {
                 app.on_event(event);
             }
         });
+        generation
     }
 
     /// Ends the current connection, if any. Safe to call repeatedly.
     fn disconnect(&self) {
         // Events of the old session are ignored from now on.
         self.generation.set(self.generation.get() + 1);
+        self.end_reconnect();
         self.session.close_channel_info();
         self.session.close_user_card();
         self.forget_session_prefs();
@@ -519,11 +537,17 @@ impl App {
         drop(conn_ref);
 
         self.servers.borrow().set_connecting(None);
-        self.nav.push(&self.session.page);
-        if !to_plain_text(welcome_text).is_empty() {
-            self.session
-                .chat
-                .add_channel_message(None, welcome_text, false);
+        let retry = self.retry.borrow_mut().take();
+        if let Some(retry) = retry {
+            // The page and the chat, welcome included, stayed.
+            self.finish_reconnect(retry);
+        } else {
+            self.nav.push(&self.session.page);
+            if !to_plain_text(welcome_text).is_empty() {
+                self.session
+                    .chat
+                    .add_channel_message(None, welcome_text, false);
+            }
         }
         self.update_status();
         self.update_channel_title();
@@ -654,14 +678,21 @@ impl App {
     }
 
     fn on_disconnected(self: &Rc<Self>, result: Result<(), SessionError>) {
-        let Some(conn) = self.conn.borrow_mut().take() else {
+        let Some(mut conn) = self.conn.borrow_mut().take() else {
             return;
         };
-        drop(conn.engine);
+        drop(conn.engine.take());
         self.session.close_channel_info();
         self.session.close_user_card();
         self.forget_session_prefs();
         self.servers.borrow().set_connecting(None);
+        if let Err(err) = &result
+            && self.reconnects_after(&conn, err)
+        {
+            self.wait_for_reconnect(&conn);
+            return;
+        }
+        self.end_reconnect();
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");
         }
@@ -732,12 +763,7 @@ impl App {
             .own_channel()
             .and_then(|id| conn.model.channels.get(&id))
         {
-            let name = if channel.name.is_empty() {
-                "Root"
-            } else {
-                &channel.name
-            };
-            self.session.set_channel(channel.id, name);
+            self.session.set_channel(channel.id, channel_name(channel));
         }
     }
 
@@ -877,7 +903,8 @@ impl App {
                 self.mark_tree_dirty();
             }
             SessionAction::ToggleChannel(_) | SessionAction::Unfold(_) => self.mark_tree_dirty(),
-            SessionAction::Disconnect => self.disconnect(),
+            SessionAction::ReconnectNow => self.reconnect_now(),
+            SessionAction::Disconnect | SessionAction::CancelReconnect => self.disconnect(),
         }
     }
 
@@ -1012,6 +1039,15 @@ fn comment_or_request(conn: &mut Connection, user: &brabbel_session::User) -> Op
         });
     }
     None
+}
+
+/// The name a channel is shown with; the root channel often has none.
+fn channel_name(channel: &brabbel_session::Channel) -> &str {
+    if channel.name.is_empty() {
+        "Root"
+    } else {
+        &channel.name
+    }
 }
 
 fn transmit_mode(push_to_talk: bool) -> TransmitMode {
