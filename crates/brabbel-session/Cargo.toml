@@ -10,8 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-brabbel-crypto = { version = "0.2.1", path = "../brabbel-crypto" }
-brabbel-protocol = { version = "0.2.1", path = "../brabbel-protocol" }
+brabbel-crypto = { version = "0.2.2", path = "../brabbel-crypto" }
+brabbel-protocol = { version = "0.2.2", path = "../brabbel-protocol" }
 bytes = "1.12.2"
 crossbeam-channel = "0.5.17"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

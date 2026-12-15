@@ -66,6 +66,14 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.2" date="2026-12-16">
+      <description>
+        <ul>
+          <li>The tray icon shows whether the microphone sends: green while sending, grey while quiet, red when muted or deafened</li>
+          <li>Images sent by the official Mumble client are shown instead of [image]</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-15">
       <description>
         <ul>

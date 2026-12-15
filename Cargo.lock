@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "brabbel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ashpd",
  "async-channel",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "brabbel-audio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "brabbel-protocol",
  "brabbel-session",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "brabbel-crypto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes 0.8.4",
  "zeroize",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "brabbel-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bytes",
  "prost",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "brabbel-session"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "brabbel-crypto",
  "brabbel-protocol",

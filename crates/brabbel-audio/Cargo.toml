@@ -10,8 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-brabbel-protocol = { version = "0.2.1", path = "../brabbel-protocol" }
-brabbel-session = { version = "0.2.1", path = "../brabbel-session" }
+brabbel-protocol = { version = "0.2.2", path = "../brabbel-protocol" }
+brabbel-session = { version = "0.2.2", path = "../brabbel-session" }
 bytes = "1.12.2"
 crossbeam-channel = "0.5.17"
 nnnoiseless = { version = "0.5.2", default-features = false }
