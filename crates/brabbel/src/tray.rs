@@ -206,6 +206,16 @@ mod tests {
     use super::{TrayState, build_menu};
     use ksni::MenuItem;
 
+    #[test]
+    fn deafened_state_is_checked() {
+        let menu = build_menu(&state(false, true));
+        let (MenuItem::Checkmark(mute), MenuItem::Checkmark(deafen)) = (&menu[2], &menu[3]) else {
+            panic!("expected check items");
+        };
+        assert!(!mute.checked);
+        assert!(deafen.checked);
+    }
+
     fn state(muted: bool, deafened: bool) -> TrayState {
         TrayState {
             header: "Server · Lobby".into(),

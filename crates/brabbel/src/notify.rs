@@ -4,12 +4,19 @@
 #![allow(dead_code)]
 
 const MAX_BODY_CHARS: usize = 200;
+/// Input kept after image replacement; a notification shows 200 characters.
+const MAX_HTML_BYTES: usize = 8 * 1024;
 const PICTURE: &str = "[picture]";
 
 /// Plain text of a received HTML message for a notification body: images
 /// shown as `[picture]`, whitespace collapsed, at most 200 characters.
 pub fn notification_body(html: &str) -> String {
-    let text = crate::html::to_plain_text(&replace_images(html));
+    let html = replace_images(html);
+    let mut end = html.len().min(MAX_HTML_BYTES);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = crate::html::to_plain_text(&html[..end]);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= MAX_BODY_CHARS {
         return collapsed;
@@ -29,13 +36,28 @@ fn replace_images(html: &str) -> String {
         out.push(' ');
         out.push_str(PICTURE);
         out.push(' ');
-        match rest[start..].find('>') {
+        match tag_end(&rest[start..]) {
             Some(end) => rest = &rest[start + end + 1..],
             None => return out,
         }
     }
     out.push_str(rest);
     out
+}
+
+/// Index of the `>` closing the tag at the start of `tag`, skipping quoted
+/// attribute values.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in tag.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => return Some(i),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn find_img_tag(text: &str) -> Option<usize> {
@@ -83,6 +105,32 @@ mod tests {
         let long = notification_body(&"a".repeat(500));
         assert_eq!(long.chars().count(), 200);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn body_handles_odd_image_tags() {
+        assert_eq!(notification_body("<img src=\"x"), "[picture]");
+        assert_eq!(notification_body("<IMG SRC=x>"), "[picture]");
+        assert_eq!(
+            notification_body("<img alt=\">\" src=x> ok"),
+            "[picture] ok"
+        );
+        assert_eq!(notification_body("<img alt='>' src=x> ok"), "[picture] ok");
+    }
+
+    #[test]
+    fn body_counts_characters_not_bytes() {
+        let body = notification_body(&"ä".repeat(500));
+        assert_eq!(body.chars().count(), 200);
+        assert!(body.ends_with('…'));
+    }
+
+    #[test]
+    fn body_survives_hostile_input() {
+        let hostile = format!("{}{}", "&".repeat(500_000), "<".repeat(500_000));
+        assert_eq!(notification_body(&hostile).chars().count(), 200);
+        let images = "<img src=\"data:image/png;base64,AAAA\">".repeat(30_000);
+        assert!(notification_body(&images).ends_with('…'));
     }
 
     #[test]
