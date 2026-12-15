@@ -75,9 +75,10 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
     stored device stays listed as "<name> (not connected)".
 19. **Automatic gain control** (added after the first draft, ADR 0016): the
     session popover has "Automatic Gain" (on by default), which raises a
-    quiet microphone toward a steady speaking level while you speak and never
-    amplifies silence or background noise, and "Maximum Amplification"
-    (0–30 dB, default 20 dB), which limits how far it raises the level. The
+    quiet microphone toward a steady speaking level, adapting while you speak
+    and not raising the gain while you are silent, and "Maximum
+    Amplification" (0–30 dB, default 20 dB), which limits how far it raises
+    the level. The
     level meter and the voice-activation threshold see the level before the
     gain.
 

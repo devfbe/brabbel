@@ -31,7 +31,8 @@ Speech-only adaptation: the gain adapts only on frames the caller marks
 as speech: with noise suppression on, an RNNoise voice probability of at
 least 0.5; with it off, a pre-AGC level at or above the threshold. On all
 other frames, including the hold frames after speech that are still sent,
-the gain is frozen. Pauses never raise it.
+the gain is frozen. It adapts while you speak and does not raise the
+gain while you are silent.
 
 Parameters:
 
@@ -54,15 +55,16 @@ so quiet that speech stays below the threshold needs a lower threshold.
 
 Both settings live in the `[audio]` table of `config.toml` as `agc`
 (default `true`) and `agc_max_gain_db` (default `20.0`); older files load
-with these defaults. The audio popover has a switch "Automatic gain" and,
-while it is on, a "Maximum amplification" slider.
+with these defaults. The audio popover has a switch "Automatic Gain" and,
+while it is on, a "Maximum Amplification" slider.
 
 ## Consequences
 
 - A quiet microphone is raised to a usable level without a new dependency.
 - The threshold and the meter keep their meaning, at the price that very
   quiet speech must still be above the threshold to be sent.
-- The gain persists for the engine's lifetime, so after a long pause the
-  first words are sent at the last gain, and a louder onset is caught by
-  the fast fall and the limiter.
+- The gain persists for the engine's lifetime while the AGC stays on, so
+  after a long pause the first words are sent at the last gain, and a
+  louder onset is caught by the fast fall and the limiter. Switching the
+  AGC off and on again starts it from 0 dB.
 - Tuning the constants needs no protocol or config change.
