@@ -438,10 +438,38 @@ pub(crate) fn decode_data_image(src: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let compact: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact: Vec<u8> = percent_decode(data)
+        .into_iter()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     base64::engine::general_purpose::STANDARD
         .decode(compact)
         .ok()
+}
+
+/// Decodes `%XX` escapes; the official client percent-encodes the base64 of
+/// the images it sends. Anything else is kept as it is.
+fn percent_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Removes the `<a>` tags that [`render`] writes. GTK labels understand
@@ -673,6 +701,42 @@ mod tests {
         let blocks = render(html);
         assert_eq!(blocks[0], Block::Markup("<b>a</b>".into()));
         assert_eq!(blocks[2], Block::Markup("<b>b</b>".into()));
+    }
+
+    /// Like `Log::imageToImg` in the official client: base64 in lines of 72,
+    /// each line percent-encoded.
+    fn official_client_img(mime: &str, bytes: &[u8]) -> String {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let lines: Vec<String> = b64
+            .as_bytes()
+            .chunks(72)
+            .map(|line| {
+                line.iter()
+                    .map(|&c| match c {
+                        b'+' => "%2B".to_string(),
+                        b'/' => "%2F".to_string(),
+                        b'=' => "%3D".to_string(),
+                        c => (c as char).to_string(),
+                    })
+                    .collect()
+            })
+            .collect();
+        format!(
+            "<img src=\"data:image/{mime};base64,{}\" />",
+            lines.join("\n")
+        )
+    }
+
+    #[test]
+    fn images_from_the_official_client_are_decoded() {
+        // Enough bytes for several lines, with '+', '/' and '=' in the base64.
+        let bytes: Vec<u8> = (0..200u32)
+            .map(|i| (i * 251 % 256) as u8)
+            .chain([0xfb, 0xff])
+            .collect();
+        let html = official_client_img("JPEG", &bytes);
+        assert!(html.contains("%2B") && html.contains("%2F") && html.contains("%3D"));
+        assert_eq!(render(&html), vec![Block::Image(bytes)]);
     }
 
     #[test]
