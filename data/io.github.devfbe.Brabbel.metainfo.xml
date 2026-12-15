@@ -62,6 +62,20 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-15">
+      <description>
+        <p>Everyday features and audio devices.</p>
+        <ul>
+          <li>Choose the microphone and output device; brabbel falls back to the system default when a device is unplugged and switches back when it returns</li>
+          <li>Automatic gain raises a quiet microphone while you speak</li>
+          <li>Notifications, a tray icon and running in the background</li>
+          <li>Identity page with import, export and server registration</li>
+          <li>Automatic reconnect after a lost connection</li>
+          <li>Avatars, a tidy channel tree and channel info cards</li>
+          <li>Per-user volume, local mute and hidden messages</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-15">
       <description>
         <p>First release.</p>
