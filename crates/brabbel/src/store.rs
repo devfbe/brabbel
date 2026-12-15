@@ -219,16 +219,17 @@ pub fn read_mumble_certificate(path: &Path) -> Result<Identity, MumbleImportErro
     use base64::Engine;
     use std::io::Read;
     let read = std::fs::File::open(path).and_then(|file| {
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         file.take(MAX_MUMBLE_SETTINGS_BYTES + 1)
-            .read_to_string(&mut text)?;
-        Ok(text)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
     });
     let text = match read {
-        Ok(text) if text.len() as u64 > MAX_MUMBLE_SETTINGS_BYTES => {
+        Ok(bytes) if bytes.len() as u64 > MAX_MUMBLE_SETTINGS_BYTES => {
             return Err(MumbleImportError::TooLarge);
         }
-        Ok(text) => text,
+        Ok(bytes) => String::from_utf8(bytes)
+            .map_err(|e| MumbleImportError::Invalid(IdentityError::Pkcs12(e.to_string())))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(MumbleImportError::NotFound);
         }
@@ -759,7 +760,7 @@ mod tests {
     fn oversized_mumble_settings_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mumble_settings.json");
-        let filler = " ".repeat(MAX_MUMBLE_SETTINGS_BYTES as usize + 1);
+        let filler = vec![0xff_u8; MAX_MUMBLE_SETTINGS_BYTES as usize + 1];
         std::fs::write(&path, filler).unwrap();
         assert!(matches!(
             read_mumble_certificate(&path),

@@ -346,25 +346,29 @@ pub fn import_from_file(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
         let Ok(file) = dialog.open_future(Some(&app.window)).await else {
             return done();
         };
-        let size = file
-            .query_info_future(
-                "standard::size",
-                gio::FileQueryInfoFlags::NONE,
-                glib::Priority::DEFAULT,
-            )
-            .await
-            .map(|info| info.size())
-            .unwrap_or(0);
-        if size as u64 > MAX_IDENTITY_FILE_BYTES {
-            dialogs::error_dialog(
-                &parent,
-                "Could Not Import the File",
-                "The file is too large",
-            );
-            return done();
-        }
-        let bytes = match file.load_contents_future().await {
-            Ok((bytes, _)) => bytes.to_vec(),
+        let read = async {
+            let stream = file.read_future(glib::Priority::DEFAULT).await?;
+            let buffer = vec![0u8; MAX_IDENTITY_FILE_BYTES as usize + 1];
+            let (mut buffer, len, error) = stream
+                .read_all_future(buffer, glib::Priority::DEFAULT)
+                .await
+                .map_err(|(_, e)| e)?;
+            if let Some(e) = error {
+                return Err(e);
+            }
+            buffer.truncate(len);
+            Ok(buffer)
+        };
+        let bytes = match read.await {
+            Ok(bytes) if bytes.len() as u64 > MAX_IDENTITY_FILE_BYTES => {
+                dialogs::error_dialog(
+                    &parent,
+                    "Could Not Import the File",
+                    "The file is too large",
+                );
+                return done();
+            }
+            Ok(bytes) => bytes,
             Err(e) => {
                 dialogs::error_dialog(&parent, "Could Not Read the File", &e.to_string());
                 return done();
