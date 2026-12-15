@@ -1133,7 +1133,8 @@ impl App {
             }
             Err(err) => {
                 tracing::debug!("audio not back yet: {err}");
-                if restart.failed(now) {
+                // The attempt may have blocked for a while.
+                if restart.failed(Instant::now()) {
                     self.toast("Audio unavailable");
                 }
             }
