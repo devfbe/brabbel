@@ -1096,6 +1096,10 @@ impl App {
                         tracing::warn!("{kind:?} device unavailable, using the default");
                         continue;
                     }
+                    AudioEvent::StreamFailed(kind) => {
+                        tracing::error!("{kind:?} audio stream could not be connected");
+                        continue;
+                    }
                 };
                 let Some(session) = session else { continue };
                 if talking {

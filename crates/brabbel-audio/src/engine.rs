@@ -179,8 +179,12 @@ impl AudioMeter {
 pub enum AudioEvent {
     Talking(TalkingChange),
     Transmitting(bool),
-    /// A stream could not connect to its chosen device and uses the default.
+    /// A stream could not connect to its chosen device and uses the
+    /// default device instead.
     TargetFailed(DeviceKind),
+    /// A stream could not be connected at all and is silent until the next
+    /// `AudioEngine::set_target`.
+    StreamFailed(DeviceKind),
 }
 
 /// Running audio for one session. Dropping it stops all audio threads.
@@ -270,9 +274,13 @@ impl AudioEngine {
     /// Reconnects the stream of `kind` to the node with this `node.name`, or
     /// to the default device for `None`. The other stream keeps running.
     pub fn set_target(&self, kind: DeviceKind, node: Option<String>) {
-        let _ = self
+        if self
             .pipewire_commands
-            .send(BackendCommand::Retarget(kind, node));
+            .send(BackendCommand::Retarget(kind, node))
+            .is_err()
+        {
+            tracing::warn!("could not ask PipeWire to reconnect the {kind:?} stream");
+        }
     }
 }
 

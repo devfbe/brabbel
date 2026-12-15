@@ -4,9 +4,11 @@
 //! lock-free ring buffers; they never block, lock or allocate.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use pipewire as pw;
 use pw::spa;
@@ -60,7 +62,10 @@ pub(crate) fn run(parts: BackendParts) {
     }
 }
 
-fn run_inner(parts: BackendParts) -> Result<(), pw::Error> {
+/// How often queued retargets are applied.
+const RETARGET_POLL: Duration = Duration::from_millis(50);
+
+fn run_inner(parts: BackendParts) -> Result<(), Box<dyn std::error::Error>> {
     let BackendParts {
         capture,
         playback,
@@ -76,58 +81,88 @@ fn run_inner(parts: BackendParts) -> Result<(), pw::Error> {
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
 
-    let capture_data = CaptureData {
-        ring: Rc::new(RefCell::new(capture)),
-        stats: stats.clone(),
+    let mut streams = Streams {
+        capture: Slot::new(capture),
+        playback: Slot::new(playback),
+        shared: Shared {
+            core,
+            stats,
+            events,
+        },
     };
-    let playback_data = PlaybackData {
-        ring: Rc::new(RefCell::new(playback)),
-        stats,
-    };
-    let capture_stream =
-        open_with_fallback(&core, targets.input.as_deref(), &capture_data, &events)?;
-    let playback_stream =
-        open_with_fallback(&core, targets.output.as_deref(), &playback_data, &events)?;
-    let streams = Rc::new(RefCell::new(Streams {
-        capture: Some(capture_stream),
-        playback: Some(playback_stream),
-        capture_data,
-        playback_data,
-        core,
-        events,
-    }));
+    streams
+        .capture
+        .connect(&streams.shared, targets.input.as_deref())?;
+    streams
+        .playback
+        .connect(&streams.shared, targets.output.as_deref())?;
+    let streams = RefCell::new(streams);
 
+    // The channel callback runs with the channel locked, which would block
+    // `AudioEngine::set_target` for the whole reconnect; it only queues.
+    let pending = Rc::new(RefCell::new(VecDeque::new()));
     let _commands = commands.attach(mainloop.loop_(), {
         let mainloop = mainloop.clone();
-        let streams = streams.clone();
+        let pending = pending.clone();
         move |command| match command {
             BackendCommand::Quit => mainloop.quit(),
-            BackendCommand::Retarget(kind, node) => {
-                streams.borrow_mut().retarget(kind, node.as_deref())
-            }
+            BackendCommand::Retarget(kind, node) => pending.borrow_mut().push_back((kind, node)),
         }
     });
+    let retargets = mainloop.loop_().add_timer(move |_| {
+        loop {
+            let Some((kind, node)) = pending.borrow_mut().pop_front() else {
+                break;
+            };
+            streams.borrow_mut().retarget(kind, node.as_deref());
+        }
+    });
+    retargets
+        .update_timer(Some(RETARGET_POLL), Some(RETARGET_POLL))
+        .into_sync_result()?;
 
     let _ = ready.send(Ok(()));
     mainloop.run();
     Ok(())
 }
 
+/// What differs between the capture and the playback stream.
+struct KindInfo {
+    name: &'static str,
+    direction: spa::utils::Direction,
+    category: &'static str,
+    description: &'static str,
+}
+
+fn kind_info(kind: DeviceKind) -> KindInfo {
+    match kind {
+        DeviceKind::Input => KindInfo {
+            name: "brabbel-capture",
+            direction: spa::utils::Direction::Input,
+            category: "Capture",
+            description: "brabbel microphone",
+        },
+        DeviceKind::Output => KindInfo {
+            name: "brabbel-playback",
+            direction: spa::utils::Direction::Output,
+            category: "Playback",
+            description: "brabbel voice",
+        },
+    }
+}
+
 /// The properties a stream of `kind` is created with. `target.object` is
 /// only present when a target is set; without it the session manager links
 /// the stream to the default device and follows changes of the default.
 fn stream_props(kind: DeviceKind, target: Option<&str>) -> Vec<(&'static str, String)> {
-    let (category, name, description) = match kind {
-        DeviceKind::Input => ("Capture", CAPTURE_NAME, "brabbel microphone"),
-        DeviceKind::Output => ("Playback", PLAYBACK_NAME, "brabbel voice"),
-    };
+    let info = kind_info(kind);
     let mut props = vec![
         (*pw::keys::MEDIA_TYPE, "Audio".to_owned()),
-        (*pw::keys::MEDIA_CATEGORY, category.to_owned()),
+        (*pw::keys::MEDIA_CATEGORY, info.category.to_owned()),
         (*pw::keys::MEDIA_ROLE, "Communication".to_owned()),
         (*pw::keys::APP_NAME, "brabbel".to_owned()),
-        (*pw::keys::NODE_NAME, name.to_owned()),
-        (*pw::keys::NODE_DESCRIPTION, description.to_owned()),
+        (*pw::keys::NODE_NAME, info.name.to_owned()),
+        (*pw::keys::NODE_DESCRIPTION, info.description.to_owned()),
         (
             *pw::keys::NODE_LATENCY,
             format!("{}/{SAMPLE_RATE}", crate::FRAME),
@@ -139,26 +174,34 @@ fn stream_props(kind: DeviceKind, target: Option<&str>) -> Vec<(&'static str, St
     props
 }
 
-const CAPTURE_NAME: &str = "brabbel-capture";
-const PLAYBACK_NAME: &str = "brabbel-playback";
-
-// The ring buffer ends are shared through `Rc<RefCell<…>>` so that a stream
-// can be recreated with the same ring. Only the process callback borrows the
-// `RefCell`; the main loop only clones or drops the `Rc`, and does that only
-// while no stream holding that ring is connected.
-#[derive(Clone)]
-struct CaptureData {
-    ring: Rc<RefCell<Producer<f32>>>,
+/// Listener user data: owns one ring end while its stream exists. The
+/// process callback runs on the data thread, so this must be `Send`.
+struct RingData<R> {
+    ring: Option<R>,
+    home: mpsc::Sender<R>,
     stats: Arc<BackendStats>,
 }
 
-#[derive(Clone)]
-struct PlaybackData {
-    ring: Rc<RefCell<Consumer<f32>>>,
-    stats: Arc<BackendStats>,
+impl<R> Drop for RingData<R> {
+    // Runs on the main loop when the listener is dropped, after the stream
+    // was disconnected, and hands the ring back for the next stream.
+    fn drop(&mut self) {
+        if let Some(ring) = self.ring.take() {
+            let _ = self.home.send(ring);
+        }
+    }
 }
 
-trait StreamData: Clone + 'static {
+type CaptureData = RingData<Producer<f32>>;
+type PlaybackData = RingData<Consumer<f32>>;
+
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<CaptureData>();
+    assert_send::<PlaybackData>();
+};
+
+trait StreamData: Sized + 'static {
     const KIND: DeviceKind;
     fn process(stream: &pw::stream::Stream, data: &mut Self);
 }
@@ -167,7 +210,7 @@ impl StreamData for CaptureData {
     const KIND: DeviceKind = DeviceKind::Input;
 
     fn process(stream: &pw::stream::Stream, data: &mut Self) {
-        let Ok(mut producer) = data.ring.try_borrow_mut() else {
+        let Some(producer) = data.ring.as_mut() else {
             return;
         };
         let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -198,7 +241,7 @@ impl StreamData for PlaybackData {
     const KIND: DeviceKind = DeviceKind::Output;
 
     fn process(stream: &pw::stream::Stream, data: &mut Self) {
-        let Ok(mut consumer) = data.ring.try_borrow_mut() else {
+        let Some(consumer) = data.ring.as_mut() else {
             return;
         };
         let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -250,27 +293,26 @@ struct OpenStream<D: 'static> {
 impl<D> Drop for OpenStream<D> {
     fn drop(&mut self) {
         // Disconnecting waits for the data thread, so the process callback
-        // has stopped before the listener and its ring are released.
+        // has stopped before the listener and its user data are dropped.
         let _ = self.stream.disconnect();
     }
 }
 
+/// Creates and connects a stream. On failure `data` is dropped, which sends
+/// its ring home.
 fn open_stream<D: StreamData>(
     core: &pw::core::CoreRc,
     target: Option<&str>,
-    data: &D,
+    data: D,
 ) -> Result<OpenStream<D>, pw::Error> {
     let mut props = pw::properties::PropertiesBox::new();
     for (key, value) in stream_props(D::KIND, target) {
         props.insert(key, value);
     }
-    let (name, direction) = match D::KIND {
-        DeviceKind::Input => (CAPTURE_NAME, spa::utils::Direction::Input),
-        DeviceKind::Output => (PLAYBACK_NAME, spa::utils::Direction::Output),
-    };
-    let stream = pw::stream::StreamRc::new(core.clone(), name, props)?;
+    let info = kind_info(D::KIND);
+    let stream = pw::stream::StreamRc::new(core.clone(), info.name, props)?;
     let listener = stream
-        .add_local_listener_with_user_data(data.clone())
+        .add_local_listener_with_user_data(data)
         .process(D::process)
         .register()?;
     let open = OpenStream {
@@ -279,7 +321,7 @@ fn open_stream<D: StreamData>(
     };
     let format = format_pod();
     open.stream.connect(
-        direction,
+        info.direction,
         None,
         pw::stream::StreamFlags::AUTOCONNECT
             | pw::stream::StreamFlags::MAP_BUFFERS
@@ -289,60 +331,83 @@ fn open_stream<D: StreamData>(
     Ok(open)
 }
 
-/// Opens a stream to `target`; if that fails, reports `TargetFailed` and
-/// opens it without a target.
-fn open_with_fallback<D: StreamData>(
-    core: &pw::core::CoreRc,
-    target: Option<&str>,
-    data: &D,
-    events: &crossbeam_channel::Sender<AudioEvent>,
-) -> Result<OpenStream<D>, pw::Error> {
-    match open_stream(core, target, data) {
-        Ok(open) => Ok(open),
-        Err(err) if target.is_some() => {
-            tracing::warn!(
-                "could not connect {:?} stream to {target:?}: {err}",
-                D::KIND
-            );
-            let _ = events.send(AudioEvent::TargetFailed(D::KIND));
-            open_stream(core, None, data)
+struct Shared {
+    core: pw::core::CoreRc,
+    stats: Arc<BackendStats>,
+    events: crossbeam_channel::Sender<AudioEvent>,
+}
+
+/// One stream, or none, and the way home for its ring end.
+struct Slot<R: 'static> {
+    open: Option<OpenStream<RingData<R>>>,
+    home: mpsc::Sender<R>,
+    returned: mpsc::Receiver<R>,
+}
+
+impl<R: 'static> Slot<R>
+where
+    RingData<R>: StreamData,
+{
+    fn new(ring: R) -> Self {
+        let (home, returned) = mpsc::channel();
+        let _ = home.send(ring);
+        Self {
+            open: None,
+            home,
+            returned,
         }
-        Err(err) => Err(err),
+    }
+
+    fn open_to(&mut self, shared: &Shared, target: Option<&str>) -> Result<(), String> {
+        let ring = self
+            .returned
+            .try_recv()
+            .map_err(|_| "the ring buffer was not returned".to_owned())?;
+        let data = RingData {
+            ring: Some(ring),
+            home: self.home.clone(),
+            stats: shared.stats.clone(),
+        };
+        self.open = Some(open_stream(&shared.core, target, data).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    /// Replaces the stream with one connected to `target`. If that fails,
+    /// connects without a target and reports `TargetFailed`.
+    fn connect(&mut self, shared: &Shared, target: Option<&str>) -> Result<(), String> {
+        let kind = RingData::<R>::KIND;
+        self.open = None;
+        match self.open_to(shared, target) {
+            Ok(()) => Ok(()),
+            Err(err) if target.is_some() => {
+                tracing::warn!("could not connect {kind:?} stream to {target:?}: {err}");
+                self.open_to(shared, None)?;
+                let _ = shared.events.send(AudioEvent::TargetFailed(kind));
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
 struct Streams {
-    // Dropped before the ring data below.
-    capture: Option<OpenStream<CaptureData>>,
-    playback: Option<OpenStream<PlaybackData>>,
-    capture_data: CaptureData,
-    playback_data: PlaybackData,
-    core: pw::core::CoreRc,
-    events: crossbeam_channel::Sender<AudioEvent>,
+    capture: Slot<Producer<f32>>,
+    playback: Slot<Consumer<f32>>,
+    shared: Shared,
 }
 
 impl Streams {
-    /// Replaces one stream with a new one connected to `target`. The bindings
-    /// offer no safe `pw_stream_update_properties`, so the stream is
-    /// recreated from `stream_props`; the ring and the other stream stay.
+    /// Replaces one stream. The bindings offer no safe
+    /// `pw_stream_update_properties`, so the stream is recreated from
+    /// `stream_props`; its ring and the other stream stay.
     fn retarget(&mut self, kind: DeviceKind, target: Option<&str>) {
         let result = match kind {
-            DeviceKind::Input => {
-                self.capture = None;
-                open_with_fallback(&self.core, target, &self.capture_data, &self.events)
-                    .map(|open| self.capture = Some(open))
-            }
-            DeviceKind::Output => {
-                self.playback = None;
-                open_with_fallback(&self.core, target, &self.playback_data, &self.events)
-                    .map(|open| self.playback = Some(open))
-            }
+            DeviceKind::Input => self.capture.connect(&self.shared, target),
+            DeviceKind::Output => self.playback.connect(&self.shared, target),
         };
         if let Err(err) = result {
-            tracing::error!("could not reconnect {kind:?} stream: {err}");
-            if target.is_none() {
-                let _ = self.events.send(AudioEvent::TargetFailed(kind));
-            }
+            tracing::error!("{kind:?} stream is closed: {err}");
+            let _ = self.shared.events.send(AudioEvent::StreamFailed(kind));
         }
     }
 }
@@ -375,20 +440,13 @@ mod tests {
 
     #[test]
     fn target_object_only_when_set() {
-        let target = |props: &[(&str, String)]| {
-            props
-                .iter()
-                .find(|(key, _)| *key == "target.object")
-                .map(|(_, value)| value.clone())
-        };
         for kind in [DeviceKind::Input, DeviceKind::Output] {
-            let props = stream_props(kind, None);
-            assert_eq!(target(&props), None);
-            assert!(props.iter().any(|(key, _)| *key == "node.name"));
-            assert_eq!(
-                target(&stream_props(kind, Some("alsa_card.headset"))),
-                Some("alsa_card.headset".into())
-            );
+            let plain = stream_props(kind, None);
+            assert!(plain.iter().all(|(key, _)| *key != "target.object"));
+            assert!(plain.iter().any(|(key, _)| *key == "node.name"));
+            let mut expected = plain;
+            expected.push(("target.object", "alsa_card.headset".into()));
+            assert_eq!(stream_props(kind, Some("alsa_card.headset")), expected);
         }
         let category = |kind| {
             stream_props(kind, None)
