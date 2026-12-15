@@ -140,13 +140,30 @@ enum Notice {
     Back(String),
 }
 
-impl Notice {
-    fn text(&self) -> String {
-        match self {
-            Notice::Gone(label) => format!("{label} not connected; using the system default"),
-            Notice::Back(label) => format!("Using {label} again"),
+/// The texts for notices that happen at once: one per kind of notice,
+/// naming each device once.
+fn notice_texts(notices: &[Notice]) -> Vec<String> {
+    let names = |gone: bool| {
+        let mut labels: Vec<&str> = Vec::new();
+        for notice in notices {
+            let label = match notice {
+                Notice::Gone(label) if gone => label,
+                Notice::Back(label) if !gone => label,
+                _ => continue,
+            };
+            if !labels.contains(&label.as_str()) {
+                labels.push(label);
+            }
         }
-    }
+        match labels.as_slice() {
+            [] => None,
+            [one] => Some(one.to_string()),
+            [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
+        }
+    };
+    let gone = names(true).map(|names| format!("{names} not connected; using the system default"));
+    let back = names(false).map(|names| format!("Using {names} again"));
+    gone.into_iter().chain(back).collect()
 }
 
 /// What a selected row of a device list means.
@@ -300,8 +317,16 @@ impl App {
 
     /// Tells the user that the stored devices of `kinds` are not connected.
     pub(super) fn notify_missing_devices(&self, kinds: &[DeviceKind]) {
-        for &kind in kinds {
-            self.toast(&Notice::Gone(self.device_label(kind)).text());
+        let notices: Vec<Notice> = kinds
+            .iter()
+            .map(|&kind| Notice::Gone(self.device_label(kind)))
+            .collect();
+        self.show_notices(&notices);
+    }
+
+    fn show_notices(&self, notices: &[Notice]) {
+        for text in notice_texts(notices) {
+            self.toast(&text);
         }
     }
 
@@ -320,18 +345,19 @@ impl App {
             return;
         }
         let now = Instant::now();
-        for kind in KINDS {
-            self.poll_device(kind, now);
-        }
+        let notices: Vec<Notice> = KINDS
+            .into_iter()
+            .filter_map(|kind| self.poll_device(kind, now))
+            .collect();
+        self.show_notices(&notices);
     }
 
     /// Feeds the presence of the stored device of `kind` and moves the
     /// stream once a change has settled, or back to the device after a gap
-    /// too short to settle.
-    fn poll_device(self: &Rc<Self>, kind: DeviceKind, now: Instant) {
-        let Some(stored) = setting(&self.config.borrow().audio, kind).cloned() else {
-            return;
-        };
+    /// too short to settle. Returns the notice to show for a settled change
+    /// during a session.
+    fn poll_device(self: &Rc<Self>, kind: DeviceKind, now: Instant) -> Option<Notice> {
+        let stored = setting(&self.config.borrow().audio, kind).cloned()?;
         let list = self.devices.list.borrow();
         let found = resolve(kind, &stored.node, stored.device.as_deref(), &list);
         if let Some(device) = found
@@ -348,9 +374,7 @@ impl App {
         let notice = watch.update(found, name, now);
         let wanted = watch.wanted(found);
         let conn = self.conn.borrow();
-        let Some(engine) = conn.as_ref().and_then(|c| c.engine.as_ref()) else {
-            return;
-        };
+        let engine = conn.as_ref().and_then(|c| c.engine.as_ref())?;
         if let Some(target) = wanted
             && target != watch.applied
         {
@@ -360,9 +384,7 @@ impl App {
             engine.set_target(kind, Some(node.clone()));
             watch.applied = Some(node);
         }
-        if let Some(notice) = notice {
-            self.toast(&notice.text());
-        }
+        notice
     }
 
     /// Stores a choice from Preferences and applies it to a running session.
@@ -812,10 +834,47 @@ mod tests {
             fresh.update(None, "mic.x", t0 + DEBOUNCE),
             Some(Notice::Gone("mic.x".into()))
         );
+    }
+
+    #[test]
+    fn notices_at_once_give_one_text_per_kind() {
+        let gone = |label: &str| Notice::Gone(label.into());
+        let back = |label: &str| Notice::Back(label.into());
         assert_eq!(
-            Notice::Gone("Headset".into()).text(),
-            "Headset not connected; using the system default"
+            notice_texts(&[gone("Headset Mic"), gone("Headset Speakers")]),
+            ["Headset Mic and Headset Speakers not connected; using the system default"]
         );
-        assert_eq!(Notice::Back("Headset".into()).text(), "Using Headset again");
+        assert_eq!(
+            notice_texts(&[back("Headset Mic"), back("Headset Speakers")]),
+            ["Using Headset Mic and Headset Speakers again"]
+        );
+        assert_eq!(
+            notice_texts(&[gone("Headset"), gone("Headset")]),
+            ["Headset not connected; using the system default"]
+        );
+        assert_eq!(
+            notice_texts(&[back("Headset"), back("Headset")]),
+            ["Using Headset again"]
+        );
+        assert_eq!(
+            notice_texts(&[back("Speakers"), gone("Mic")]),
+            [
+                "Mic not connected; using the system default",
+                "Using Speakers again"
+            ]
+        );
+        assert!(notice_texts(&[]).is_empty());
+    }
+
+    #[test]
+    fn single_notices_keep_their_texts() {
+        assert_eq!(
+            notice_texts(&[Notice::Gone("Headset".into())]),
+            ["Headset not connected; using the system default"]
+        );
+        assert_eq!(
+            notice_texts(&[Notice::Back("Headset".into())]),
+            ["Using Headset again"]
+        );
     }
 }
