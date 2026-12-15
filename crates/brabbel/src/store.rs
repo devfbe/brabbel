@@ -215,29 +215,7 @@ impl Store {
 
 /// Splits a PEM file with a certificate and a private key into an identity.
 fn split_identity(pem: &str) -> Option<Identity> {
-    let mut cert = String::new();
-    let mut key = String::new();
-    let mut current: Option<&mut String> = None;
-    for line in pem.lines() {
-        if line.starts_with("-----BEGIN CERTIFICATE") {
-            current = Some(&mut cert);
-        } else if line.starts_with("-----BEGIN") && line.contains("PRIVATE KEY") {
-            current = Some(&mut key);
-        }
-        if let Some(buf) = current.as_deref_mut() {
-            buf.push_str(line);
-            buf.push('\n');
-        }
-        if line.starts_with("-----END") {
-            current = None;
-        }
-    }
-    let identity = Identity {
-        cert_pem: cert,
-        key_pem: key,
-    };
-    identity.fingerprint().ok().filter(|f| !f.is_empty())?;
-    Some(identity)
+    Identity::from_pem(pem).ok()
 }
 
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

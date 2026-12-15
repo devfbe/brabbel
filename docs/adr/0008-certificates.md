@@ -1,6 +1,6 @@
 # ADR 0008: Client certificates and server trust on first use
 
-- Status: Accepted
+- Status: Accepted, amended by ADR 0012
 - Date: 2026-12-14
 
 ## Context
