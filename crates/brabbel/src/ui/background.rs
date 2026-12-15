@@ -12,8 +12,8 @@ use super::session::SessionAction;
 use super::{App, channel_name};
 use crate::html::to_plain_text;
 use crate::notify::{
-    NotifyKind, conversation_id, mentions, notification_body, notifies_message, parse_target,
-    session_end_text, should_notify, target_param,
+    NotifyKind, body_for_server, conversation_id, mentions, notification_body, notifies_message,
+    parse_target, session_end_text, should_notify, target_param,
 };
 use crate::tray::{Tray, TrayEvent, TrayState};
 
@@ -351,15 +351,16 @@ impl App {
         );
     }
 
-    /// Sends a notification whose texts are plain text; clicking it opens
-    /// `target`, or just the window.
+    /// Sends a notification whose texts are plain text (the body is escaped
+    /// here for servers that read markup); clicking it opens `target`, or
+    /// just the window.
     fn send_notification(&self, id: &str, title: &str, body: &str, target: Option<TextTarget>) {
         let Some(application) = self.window.application() else {
             return;
         };
         let notification = gio::Notification::new(title);
         if !body.is_empty() {
-            notification.set_body(Some(body));
+            notification.set_body(Some(&body_for_server(body)));
         }
         if let Some(target) = target {
             notification.set_default_action_and_target_value(

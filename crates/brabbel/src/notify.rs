@@ -103,6 +103,13 @@ pub fn session_end_text(err: &SessionError, reconnecting: bool) -> Option<String
     }
 }
 
+/// A plain-text body as notification servers take it: those advertising
+/// `body-markup` would render tags, so `&`, `<` and `>` are escaped. Escape
+/// after shortening, so no entity is cut in half.
+pub fn body_for_server(text: &str) -> String {
+    gtk::glib::markup_escape_text(text).to_string()
+}
+
 /// Plain text of a received HTML message for a notification body: images
 /// shown as `[picture]`, whitespace collapsed, at most 200 characters.
 pub fn notification_body(html: &str) -> String {
@@ -190,11 +197,21 @@ pub fn mentions(text: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        NotifyKind, conversation_id, mentions, notification_body, notifies_message, parse_target,
-        session_end_text, should_notify, target_param,
+        NotifyKind, body_for_server, conversation_id, mentions, notification_body,
+        notifies_message, parse_target, session_end_text, should_notify, target_param,
     };
     use crate::store::NotificationSettings;
     use brabbel_session::{SessionError, TextTarget};
+
+    #[test]
+    fn server_bodies_are_escaped() {
+        let text = notification_body("&lt;a href=\"http://evil\"&gt;x&lt;/a&gt; &amp; more");
+        assert_eq!(text, "<a href=\"http://evil\">x</a> & more");
+        assert_eq!(
+            body_for_server(&text),
+            "&lt;a href=&quot;http://evil&quot;&gt;x&lt;/a&gt; &amp; more"
+        );
+    }
 
     #[test]
     fn channel_mentions_notify_through_either_switch() {
