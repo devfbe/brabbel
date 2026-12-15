@@ -54,6 +54,8 @@ struct Watch {
     applied: Option<String>,
     /// Whether the stored device was in the previous list, unsettled.
     was_present: Option<bool>,
+    /// Whether the user was told that the stored device is missing.
+    told: bool,
 }
 
 impl Watch {
@@ -63,6 +65,7 @@ impl Watch {
         self.present = found.is_some();
         self.label = found.map(|d| d.label.clone());
         self.was_present = Some(found.is_some());
+        self.told = false;
     }
 
     /// Feeds the current match; returns its node when the stored device is
@@ -86,12 +89,26 @@ impl Watch {
         }
         let present = debounce.update(found.is_some(), now)?;
         self.present = present;
+        if present {
+            self.told = false;
+        }
         let label = self.label.clone().unwrap_or_else(|| name.to_string());
         Some(if present {
             Notice::Back(label)
         } else {
             Notice::Gone(label)
         })
+    }
+
+    /// Whether the user is still to be told that the stored device is
+    /// missing at a session start; counts as told from then on.
+    fn tell_missing(&mut self) -> bool {
+        !std::mem::replace(&mut self.told, true)
+    }
+
+    /// Records that `notice` was shown.
+    fn shown(&mut self, notice: &Notice) {
+        self.told = matches!(notice, Notice::Gone(_));
     }
 
     /// The target the stream should have now, or `None` to leave it as it
@@ -315,10 +332,12 @@ impl App {
         (targets, missing)
     }
 
-    /// Tells the user that the stored devices of `kinds` are not connected.
+    /// Tells the user that the stored devices of `kinds` are not connected,
+    /// unless they were told already.
     pub(super) fn notify_missing_devices(&self, kinds: &[DeviceKind]) {
         let notices: Vec<Notice> = kinds
             .iter()
+            .filter(|&&kind| self.devices.watch(kind).borrow_mut().tell_missing())
             .map(|&kind| Notice::Gone(self.device_label(kind)))
             .collect();
         self.show_notices(&notices);
@@ -383,6 +402,9 @@ impl App {
         } else if let Some(node) = relink {
             engine.set_target(kind, Some(node.clone()));
             watch.applied = Some(node);
+        }
+        if let Some(notice) = &notice {
+            watch.shown(notice);
         }
         notice
     }
@@ -876,5 +898,64 @@ mod tests {
             notice_texts(&[Notice::Back("Headset".into())]),
             ["Using Headset again"]
         );
+    }
+
+    #[test]
+    fn a_missing_device_is_told_once() {
+        let list = list();
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        let t0 = Instant::now();
+
+        // Missing at the first connect, then at each automatic reconnect.
+        let mut watch = Watch::default();
+        watch.reset(None);
+        assert!(watch.tell_missing());
+        assert!(!watch.tell_missing());
+
+        // Back during a session, then gone again: the poll tells it.
+        watch.update(mic, "mic.a", t0);
+        let back = watch.update(mic, "mic.a", t0 + DEBOUNCE).unwrap();
+        watch.shown(&back);
+        watch.update(None, "mic.a", t0 + DEBOUNCE * 2);
+        let gone = watch.update(None, "mic.a", t0 + DEBOUNCE * 3).unwrap();
+        watch.shown(&gone);
+        assert!(!watch.tell_missing());
+    }
+
+    #[test]
+    fn a_device_gone_between_sessions_is_told_at_the_next_connect() {
+        let list = list();
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        watch.reset(mic);
+        // The notice of the poll is not shown without a session.
+        watch.update(None, "mic.a", t0);
+        assert_eq!(
+            watch.update(None, "mic.a", t0 + DEBOUNCE),
+            Some(Notice::Gone("Mic A".into()))
+        );
+        assert!(watch.tell_missing());
+        assert!(!watch.tell_missing());
+    }
+
+    #[test]
+    fn presence_or_a_new_choice_forgets_what_was_told() {
+        let list = list();
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        watch.reset(None);
+        assert!(watch.tell_missing());
+        // Back and settled while no session runs, so no notice is shown.
+        watch.update(mic, "mic.a", t0);
+        assert!(watch.update(mic, "mic.a", t0 + DEBOUNCE).is_some());
+        watch.update(None, "mic.a", t0 + DEBOUNCE * 2);
+        watch.update(None, "mic.a", t0 + DEBOUNCE * 3);
+        assert!(watch.tell_missing());
+
+        // A choice in Preferences starts over.
+        watch.reset(None);
+        assert!(watch.tell_missing());
     }
 }
