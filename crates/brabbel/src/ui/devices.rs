@@ -216,6 +216,17 @@ fn choice_at(kind: DeviceKind, index: usize, devices: &[AudioDevice]) -> Choice 
     }
 }
 
+/// The subtitle of the device row of `kind` with row `selected` chosen: it
+/// says so while the stored device is missing, since the row's own
+/// "(not connected)" text may be cut off.
+fn device_subtitle(kind: DeviceKind, selected: usize, devices: &[AudioDevice]) -> &'static str {
+    if selected > 0 && choice_at(kind, selected, devices) == Choice::Keep {
+        "Not connected — using the system default"
+    } else {
+        ""
+    }
+}
+
 impl App {
     /// Starts watching PipeWire. Without it, only "System default" is offered.
     pub(super) fn start_devices(self: &Rc<Self>) {
@@ -404,6 +415,7 @@ impl App {
         row.set_model(Some(&gtk::StringList::new(&labels)));
         row.set_selected(selected as u32);
         self.devices.updating.set(false);
+        row.set_subtitle(device_subtitle(kind, selected, &self.devices.list.borrow()));
     }
 
     fn refresh_device_rows(&self) {
@@ -512,6 +524,22 @@ mod tests {
         assert_eq!(rows, ["System default", "USB Mic (not connected)"]);
         let (rows, _) = device_rows(DeviceKind::Input, Some(&stored), Some("Seen"), &[]);
         assert_eq!(rows, ["System default", "Seen (not connected)"]);
+    }
+
+    #[test]
+    fn subtitle_shows_a_missing_choice() {
+        let list = list();
+        let gone = setting("mic.gone", None);
+        let (_, selected) = device_rows(DeviceKind::Input, Some(&gone), None, &list);
+        assert_eq!(
+            device_subtitle(DeviceKind::Input, selected, &list),
+            "Not connected — using the system default"
+        );
+        let present = setting("mic.b", None);
+        let (_, selected) = device_rows(DeviceKind::Input, Some(&present), None, &list);
+        assert_eq!(device_subtitle(DeviceKind::Input, selected, &list), "");
+        let (_, selected) = device_rows(DeviceKind::Input, None, None, &list);
+        assert_eq!(device_subtitle(DeviceKind::Input, selected, &list), "");
     }
 
     #[test]
