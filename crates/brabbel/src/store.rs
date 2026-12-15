@@ -201,8 +201,6 @@ pub enum MumbleImportError {
 }
 
 /// The official client's (1.5 and newer) settings file.
-// Consumed by the preferences UI in a later task.
-#[allow(dead_code)]
 pub fn mumble_settings_path() -> PathBuf {
     gtk::glib::user_config_dir()
         .join("Mumble")
@@ -212,8 +210,6 @@ pub fn mumble_settings_path() -> PathBuf {
 
 /// Reads the certificate from a `mumble_settings.json`: base64 of a PKCS#12
 /// file with an empty password.
-// Consumed by the preferences UI in a later task.
-#[allow(dead_code)]
 pub fn read_mumble_certificate(path: &Path) -> Result<Identity, MumbleImportError> {
     use base64::Engine;
     let text = match std::fs::read_to_string(path) {
@@ -309,7 +305,6 @@ impl Store {
 
     /// Source and install date of the current identity; without metadata
     /// it counts as generated at the time `identity.pem` was last written.
-    #[allow(dead_code)]
     pub fn identity_meta(&self) -> IdentityMeta {
         read_toml(&self.identity_meta_path()).unwrap_or_else(|| IdentityMeta {
             source: IdentitySource::Generated,
@@ -322,7 +317,6 @@ impl Store {
     /// Installs `new` as the identity. The current one is copied to
     /// `identity-backups/` first (the result is `None` when there was none).
     /// Nothing is written when the key does not match the certificate.
-    #[allow(dead_code)]
     pub fn replace_identity(
         &self,
         new: &Identity,
@@ -379,7 +373,6 @@ impl Store {
     }
 
     /// Backups, newest first; files that are not identities are skipped.
-    #[allow(dead_code)]
     pub fn identity_backups(&self) -> Vec<IdentityBackup> {
         let Ok(entries) = std::fs::read_dir(self.backup_dir()) else {
             return Vec::new();
@@ -402,7 +395,6 @@ impl Store {
     }
 
     /// Makes a backup the current identity (backing up the current one).
-    #[allow(dead_code)]
     pub fn restore_identity(
         &self,
         backup: &IdentityBackup,

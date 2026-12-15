@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 pub use brabbel_protocol::tcp::reject::RejectType;
 pub use error::SessionError;
-pub use identity::{Identity, IdentityError};
+pub use identity::{Identity, IdentityError, KeyType};
 pub use model::{Channel, ServerModel, TreeEntry, User};
 pub use tls::{Fingerprint, fingerprint};
 

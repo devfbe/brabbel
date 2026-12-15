@@ -28,6 +28,7 @@ impl ServerListPage {
             .tooltip_text("Add Server")
             .build();
         let menu = gtk::gio::Menu::new();
+        menu.append(Some("Preferences"), Some("win.preferences"));
         menu.append(Some("About brabbel"), Some("win.about"));
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")

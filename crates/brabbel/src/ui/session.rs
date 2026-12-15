@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use brabbel_session::ServerModel;
-use gtk::glib;
+use gtk::{gio, glib};
 
 use super::channel_info::{self, ChannelCard, ChannelInfo};
 use super::chat::{ChatAction, ChatView};
@@ -76,6 +76,8 @@ pub struct SessionPage {
     voice_bar: gtk::Box,
     audio: AudioSettingsView,
     reconnect: ReconnectBanner,
+    /// Holds "Register on this server…" while it is offered.
+    register_section: gio::Menu,
     /// Avatars of user rows, for in-place talking updates.
     user_avatars: RefCell<HashMap<u32, gtk::Widget>>,
     /// Manual expansion choices for this session, by channel id.
@@ -107,6 +109,19 @@ impl SessionPage {
             .tooltip_text("Disconnect")
             .build();
         sidebar_header.pack_start(&disconnect);
+        let register_section = gio::Menu::new();
+        let preferences_section = gio::Menu::new();
+        preferences_section.append(Some("Preferences"), Some("win.preferences"));
+        let session_menu = gio::Menu::new();
+        session_menu.append_section(None, &register_section);
+        session_menu.append_section(None, &preferences_section);
+        sidebar_header.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Main Menu")
+                .menu_model(&session_menu)
+                .build(),
+        );
 
         let tree = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar"])
@@ -293,6 +308,7 @@ impl SessionPage {
             voice_bar,
             audio,
             reconnect,
+            register_section,
             user_avatars: RefCell::new(HashMap::new()),
             expanded,
             unfolded: Rc::new(RefCell::new(HashSet::new())),
@@ -472,6 +488,15 @@ impl SessionPage {
         self.reconnect.revealer.set_reveal_child(true);
         self.set_status("Disconnected");
         self.set_connected_widgets_sensitive(false);
+    }
+
+    /// Shows or hides the menu entry to register on the server.
+    pub fn set_register_available(&self, available: bool) {
+        self.register_section.remove_all();
+        if available {
+            self.register_section
+                .append(Some("Register on This Server…"), Some("win.register"));
+        }
     }
 
     pub fn hide_reconnecting(&self) {

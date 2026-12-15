@@ -5,6 +5,9 @@ mod avatar;
 mod channel_info;
 mod chat;
 mod dialogs;
+mod identicon;
+mod identity;
+mod preferences;
 mod push_to_talk;
 mod reconnect;
 mod server_list;
@@ -96,7 +99,7 @@ pub struct App {
     store: Store,
     config: RefCell<Config>,
     user_prefs: RefCell<UserPrefsBook>,
-    identity: Option<Identity>,
+    identity: RefCell<Option<Identity>>,
     runtime: tokio::runtime::Handle,
     controls: Arc<AudioControls>,
     /// Bound on first use of push-to-talk, then kept for the app's lifetime.
@@ -162,7 +165,7 @@ impl App {
                 store,
                 config: RefCell::new(config),
                 user_prefs,
-                identity,
+                identity: RefCell::new(identity),
                 runtime,
                 controls,
                 push_to_talk: RefCell::new(None),
@@ -181,7 +184,7 @@ impl App {
         if self.config.borrow().audio.push_to_talk {
             self.start_push_to_talk();
         }
-        if self.identity.is_none() {
+        if self.identity.borrow().is_none() {
             self.toast("Could not load or create your certificate; connecting without one");
         }
     }
@@ -200,6 +203,26 @@ impl App {
         let window = self.window.clone();
         about.connect_activate(move |_, _| dialogs::about_dialog(&window));
         self.window.add_action(&about);
+
+        let preferences = gio::SimpleAction::new("preferences", None);
+        let weak = Rc::downgrade(self);
+        preferences.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                app.open_preferences();
+            }
+        });
+        self.window.add_action(&preferences);
+        let register = gio::SimpleAction::new("register", None);
+        let weak = Rc::downgrade(self);
+        register.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                app.confirm_register();
+            }
+        });
+        self.window.add_action(&register);
+        if let Some(application) = self.window.application() {
+            application.set_accels_for_action("win.preferences", &["<Control>comma"]);
+        }
         self.servers
             .borrow()
             .add_button
@@ -367,7 +390,7 @@ impl App {
 
         let mut config = ConnectConfig::new(entry.host.clone(), entry.port, entry.username.clone());
         config.password = password.clone();
-        config.identity = self.identity.clone();
+        config.identity = self.identity.borrow().clone();
         config.pinned_fingerprint = self.store.pinned_fingerprint(&entry);
         let session = brabbel_session::start(config, &self.runtime);
         self.forget_session_prefs();
@@ -422,6 +445,7 @@ impl App {
             drop(conn.engine);
         }
         self.servers.borrow().set_connecting(None);
+        self.refresh_register_menu();
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");
         }
@@ -557,6 +581,7 @@ impl App {
         }
         self.update_status();
         self.update_channel_title();
+        self.refresh_register_menu();
     }
 
     fn on_channel_updated(&self, channel: brabbel_session::Channel) {
@@ -651,8 +676,15 @@ impl App {
         if Some(user.session) == conn.own {
             conn.muted = user.self_mute;
             conn.deafened = user.self_deaf;
+            let registered = previous
+                .as_ref()
+                .is_some_and(|p| p.user_id.is_none() && user.user_id.is_some());
             drop(conn_ref);
             self.session.set_self_state(user.self_mute, user.self_deaf);
+            self.refresh_register_menu();
+            if registered {
+                self.announce_registration(&user.name);
+            }
             if previous.as_ref().map(|p| p.channel_id) != Some(user.channel_id) {
                 self.update_channel_title();
             }
@@ -688,6 +720,7 @@ impl App {
             return;
         };
         drop(conn.engine.take());
+        self.refresh_register_menu();
         self.session.close_channel_info();
         self.session.close_user_card();
         self.forget_session_prefs();
@@ -728,6 +761,10 @@ impl App {
                     },
                 );
             }
+            SessionError::Rejected {
+                kind: RejectType::WrongUserPw,
+                ..
+            } if conn.password.is_none() => self.explain_wrong_user_pw(index, &conn.entry.username),
             SessionError::Rejected {
                 kind: kind @ (RejectType::WrongServerPw | RejectType::WrongUserPw),
                 reason,

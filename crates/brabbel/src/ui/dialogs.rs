@@ -1,7 +1,9 @@
 //! Dialogs: add/edit server, trust certificate, password, about.
 
 use adw::prelude::*;
-use brabbel_session::Fingerprint;
+use brabbel_session::{Fingerprint, Identity};
+
+use super::identicon;
 
 use crate::store::ServerEntry;
 
@@ -203,6 +205,118 @@ pub fn password_dialog(
         if response == "connect" {
             on_password(entry.text().to_string());
         }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Reports a failed action.
+pub fn error_dialog(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .close_response("ok")
+        .default_response("ok")
+        .build();
+    dialog.add_response("ok", "OK");
+    dialog.present(Some(parent));
+}
+
+/// The identicon, common name and fingerprint of an identity.
+pub fn identity_summary(identity: &Identity) -> gtk::Widget {
+    let fingerprint = identity.fingerprint().unwrap_or_default();
+    let name = identity
+        .details()
+        .ok()
+        .and_then(|d| d.common_name)
+        .unwrap_or_else(|| "Unnamed".to_string());
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
+    text.append(
+        &gtk::Label::builder()
+            .label(name)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["heading"])
+            .build(),
+    );
+    text.append(
+        &gtk::Label::builder()
+            .label(identicon::group_fingerprint(&fingerprint))
+            .xalign(0.0)
+            .selectable(true)
+            .css_classes(["fingerprint", "dim-label", "caption"])
+            .build(),
+    );
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    row.append(&identicon::widget(&fingerprint, 56));
+    row.append(&text);
+    row.upcast()
+}
+
+/// Asks whether `identity` should replace the current one.
+pub fn identity_confirm_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    confirm_label: &str,
+    identity: &Identity,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(
+            "This replaces brabbel’s current identity. It is kept as a backup \
+             and can be restored in Preferences. Servers that know you by the \
+             current identity will not recognise you with the new one.",
+        )
+        .extra_child(&identity_summary(identity))
+        .close_response("cancel")
+        .default_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("confirm", confirm_label)]);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.connect_response(None, move |_, response| {
+        if response == "confirm" {
+            on_confirm();
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Explains that a registered name needs its certificate (or a password).
+pub fn wrong_user_pw_dialog(
+    parent: &impl IsA<gtk::Widget>,
+    username: &str,
+    on_import: impl Fn() + 'static,
+    on_password: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Name Is Registered")
+        .body(format!(
+            "The name “{username}” is registered on this server with a different \
+             certificate, for example the one of the official Mumble client. \
+             Import that identity to sign in as this user, or enter a password \
+             if the account has one."
+        ))
+        .close_response("cancel")
+        .default_response("import")
+        .build();
+    dialog.add_responses(&[
+        ("cancel", "Cancel"),
+        ("password", "Enter Password…"),
+        ("import", "Import Identity…"),
+    ]);
+    dialog.set_response_appearance("import", adw::ResponseAppearance::Suggested);
+    dialog.connect_response(None, move |_, response| match response {
+        "import" => on_import(),
+        "password" => on_password(),
+        _ => {}
     });
     dialog.present(Some(parent));
 }

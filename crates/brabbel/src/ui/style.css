@@ -140,3 +140,8 @@ image.attachment-preview {
   background-color: alpha(@accent_bg_color, 0.3);
   padding: 6px 12px;
 }
+
+.identicon {
+  border-radius: 8px;
+  overflow: hidden;
+}
