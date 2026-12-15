@@ -79,13 +79,27 @@ fn run_inner(parts: BackendParts) -> Result<(), Box<dyn std::error::Error>> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
+    // Declared before the listener, so it outlives it.
     let core = context.connect_rc(None)?;
+    let _core_listener = core
+        .add_listener_local()
+        .error({
+            let events = events.clone();
+            move |id, _seq, res, message| match core_error_event(id, res) {
+                Some(event) => {
+                    tracing::warn!("PipeWire connection lost: {message}");
+                    let _ = events.send(event);
+                }
+                None => tracing::debug!("PipeWire error on object {id}: {message}"),
+            }
+        })
+        .register();
 
     let mut streams = Streams {
         capture: Slot::new(capture),
         playback: Slot::new(playback),
         shared: Shared {
-            core,
+            core: core.clone(),
             stats,
             events,
         },
@@ -124,6 +138,11 @@ fn run_inner(parts: BackendParts) -> Result<(), Box<dyn std::error::Error>> {
     let _ = ready.send(Ok(()));
     mainloop.run();
     Ok(())
+}
+
+/// The event a core `error` event gives, if any.
+fn core_error_event(id: u32, res: i32) -> Option<AudioEvent> {
+    crate::connection_lost(id, res).then_some(AudioEvent::Disconnected)
 }
 
 /// What differs between the capture and the playback stream.
@@ -456,5 +475,16 @@ mod tests {
         };
         assert_eq!(category(DeviceKind::Input).as_deref(), Some("Capture"));
         assert_eq!(category(DeviceKind::Output).as_deref(), Some("Playback"));
+    }
+
+    #[test]
+    fn lost_core_reports_disconnected() {
+        let epipe = -32;
+        assert_eq!(
+            core_error_event(pw::core::PW_ID_CORE, epipe),
+            Some(AudioEvent::Disconnected)
+        );
+        assert_eq!(core_error_event(pw::core::PW_ID_CORE, -2), None);
+        assert_eq!(core_error_event(42, epipe), None);
     }
 }

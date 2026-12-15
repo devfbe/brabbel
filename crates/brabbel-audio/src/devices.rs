@@ -5,7 +5,7 @@
 //! Everything but the monitor thread is pure logic, so it can be tested
 //! directly.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::thread::JoinHandle;
@@ -176,10 +176,19 @@ impl<F: Fn(Vec<AudioDevice>)> MonitorState<F> {
             (self.on_change)(list);
         }
     }
+
+    /// Forgets the globals of a lost connection. The next sync reports the
+    /// fresh list, even if it equals the last one.
+    fn restart(&mut self) {
+        self.table = DeviceTable::default();
+        self.synced = false;
+        self.reported = None;
+    }
 }
 
-/// Watches PipeWire for offered input and output devices. Dropping it stops
-/// the thread.
+/// Watches PipeWire for offered input and output devices. When the
+/// connection is lost, e.g. because PipeWire restarts, it tries again every
+/// [`RECONNECT_DELAY`]. Dropping it stops the thread.
 pub struct DeviceMonitor {
     quit: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -187,7 +196,9 @@ pub struct DeviceMonitor {
 
 impl DeviceMonitor {
     /// Calls `on_change` on the monitor thread with the full sorted list: once
-    /// when the initial registry contents are known, then after each change.
+    /// when the initial registry contents are known, then after each change,
+    /// and once more after each reconnect. Fails if PipeWire cannot be
+    /// reached now.
     pub fn start(
         on_change: impl Fn(Vec<AudioDevice>) + Send + 'static,
     ) -> Result<DeviceMonitor, AudioError> {
@@ -234,68 +245,138 @@ fn run_monitor<F: Fn(Vec<AudioDevice>) + 'static>(
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
-    let registry = core.get_registry_rc()?;
-
-    let _quit = quit.attach(mainloop.loop_(), {
-        let mainloop = mainloop.clone();
-        move |()| mainloop.quit()
-    });
-
     let state = Rc::new(RefCell::new(MonitorState {
         table: DeviceTable::default(),
         synced: false,
         reported: None,
         on_change,
     }));
-    let _registry_listener = registry
-        .add_listener_local()
-        .global({
-            let state = state.clone();
-            move |global| {
-                let Some(props) = global.props else {
-                    return;
-                };
-                let get = |key: &str| props.get(key).map(str::to_owned);
-                let mut state = state.borrow_mut();
-                match global.type_ {
-                    pw::types::ObjectType::Node => state.table.add_node(global.id, &get),
-                    pw::types::ObjectType::Device => state.table.add_device(global.id, &get),
-                    _ => return,
-                }
-                state.report();
-            }
-        })
-        .global_remove({
-            let state = state.clone();
-            move |id| {
-                let mut state = state.borrow_mut();
-                state.table.remove(id);
-                state.report();
-            }
-        })
-        .register();
+    let mut connection = Connection::open(&context, &mainloop, &state)?;
 
-    // The first report waits for this roundtrip, so it holds every global
-    // that existed at start.
-    let pending = core.sync(0)?;
-    let _core_listener = core
-        .add_listener_local()
-        .done({
-            let state = state.clone();
-            move |id, seq| {
-                if id == pw::core::PW_ID_CORE && seq == pending {
-                    let mut state = state.borrow_mut();
-                    state.synced = true;
-                    state.report();
-                }
-            }
-        })
-        .register();
+    let stopped = Rc::new(Cell::new(false));
+    let _quit = quit.attach(mainloop.loop_(), {
+        let mainloop = mainloop.clone();
+        let stopped = stopped.clone();
+        move |()| {
+            stopped.set(true);
+            mainloop.quit();
+        }
+    });
+    let wait_over = mainloop.loop_().add_timer({
+        let mainloop = mainloop.clone();
+        move |_| mainloop.quit()
+    });
 
     let _ = ready.send(Ok(()));
-    mainloop.run();
-    Ok(())
+    loop {
+        // Until the monitor is dropped or the connection is lost.
+        mainloop.run();
+        if stopped.get() {
+            return Ok(());
+        }
+        drop(connection);
+        state.borrow_mut().restart();
+        connection = loop {
+            wait_over
+                .update_timer(Some(RECONNECT_DELAY), None)
+                .into_sync_result()?;
+            // Until the monitor is dropped or the wait is over.
+            mainloop.run();
+            if stopped.get() {
+                return Ok(());
+            }
+            match Connection::open(&context, &mainloop, &state) {
+                Ok(connection) => break connection,
+                Err(err) => tracing::debug!("PipeWire is not back yet: {err}"),
+            }
+        };
+        tracing::info!("watching audio devices again");
+    }
+}
+
+/// How long the monitor waits before each attempt to reach PipeWire again.
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+/// One connection to PipeWire. Fields drop in order, so each listener goes
+/// before the proxy it listens on.
+struct Connection {
+    _core_listener: pw::core::Listener,
+    _registry_listener: pw::registry::Listener,
+    _registry: pw::registry::RegistryRc,
+    _core: pw::core::CoreRc,
+}
+
+impl Connection {
+    /// Connects and reports to `state`. Quits `mainloop` when the connection
+    /// is lost.
+    fn open<F: Fn(Vec<AudioDevice>) + 'static>(
+        context: &pw::context::ContextRc,
+        mainloop: &pw::main_loop::MainLoopRc,
+        state: &Rc<RefCell<MonitorState<F>>>,
+    ) -> Result<Connection, pw::Error> {
+        let core = context.connect_rc(None)?;
+        let registry = core.get_registry_rc()?;
+        let registry_listener = registry
+            .add_listener_local()
+            .global({
+                let state = state.clone();
+                move |global| {
+                    let Some(props) = global.props else {
+                        return;
+                    };
+                    let get = |key: &str| props.get(key).map(str::to_owned);
+                    let mut state = state.borrow_mut();
+                    match global.type_ {
+                        pw::types::ObjectType::Node => state.table.add_node(global.id, &get),
+                        pw::types::ObjectType::Device => state.table.add_device(global.id, &get),
+                        _ => return,
+                    }
+                    state.report();
+                }
+            })
+            .global_remove({
+                let state = state.clone();
+                move |id| {
+                    let mut state = state.borrow_mut();
+                    state.table.remove(id);
+                    state.report();
+                }
+            })
+            .register();
+
+        // The first report waits for this roundtrip, so it holds every global
+        // that existed at start.
+        let pending = core.sync(0)?;
+        let core_listener = core
+            .add_listener_local()
+            .done({
+                let state = state.clone();
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && seq == pending {
+                        let mut state = state.borrow_mut();
+                        state.synced = true;
+                        state.report();
+                    }
+                }
+            })
+            .error({
+                let mainloop = mainloop.clone();
+                move |id, _seq, res, message| {
+                    if crate::connection_lost(id, res) {
+                        tracing::warn!("lost PipeWire while watching devices: {message}");
+                        mainloop.quit();
+                    }
+                }
+            })
+            .register();
+
+        Ok(Connection {
+            _core_listener: core_listener,
+            _registry_listener: registry_listener,
+            _registry: registry,
+            _core: core,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -639,5 +720,36 @@ mod tests {
         let calls = calls.borrow();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[2][0].device_name.as_deref(), Some("card"));
+    }
+
+    #[test]
+    fn monitor_reports_the_fresh_list_after_a_reconnect() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut state = MonitorState {
+            table: DeviceTable::default(),
+            synced: false,
+            reported: None,
+            on_change: {
+                let calls = calls.clone();
+                move |list: Vec<AudioDevice>| calls.borrow_mut().push(list)
+            },
+        };
+        let sink = props(&[("media.class", "Audio/Sink"), ("node.name", "n")]);
+        state.table.add_node(10, &sink);
+        state.synced = true;
+        state.report();
+        assert_eq!(calls.borrow().len(), 1);
+
+        // The new connection gives new ids; nothing is reported before its
+        // sync, then the same list is reported again.
+        state.restart();
+        state.table.add_node(31, &sink);
+        state.report();
+        assert_eq!(calls.borrow().len(), 1);
+        state.synced = true;
+        state.report();
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], calls[0]);
     }
 }

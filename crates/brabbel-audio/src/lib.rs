@@ -32,11 +32,29 @@ pub fn level_db(samples: &[f32]) -> f32 {
     (10.0 * mean_square.max(1e-12).log10()).max(-96.0)
 }
 
+/// Whether a core `error` event means the PipeWire daemon is gone, e.g.
+/// after a restart. The connection cannot be used again.
+pub(crate) fn connection_lost(id: u32, res: i32) -> bool {
+    id == pipewire::core::PW_ID_CORE
+        && std::io::Error::from_raw_os_error(res.wrapping_neg()).kind()
+            == std::io::ErrorKind::BrokenPipe
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn level_of_full_scale_square_is_zero_db() {
         assert!((super::level_db(&[1.0, -1.0, 1.0, -1.0])).abs() < 1e-4);
         assert_eq!(super::level_db(&[0.0; 10]), -96.0);
+    }
+
+    #[test]
+    fn only_a_broken_core_connection_is_lost() {
+        const EPIPE: i32 = 32;
+        const ENOENT: i32 = 2;
+        let core = pipewire::core::PW_ID_CORE;
+        assert!(super::connection_lost(core, -EPIPE));
+        assert!(!super::connection_lost(core, -ENOENT));
+        assert!(!super::connection_lost(core + 7, -EPIPE));
     }
 }

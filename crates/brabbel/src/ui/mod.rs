@@ -1127,6 +1127,7 @@ impl App {
                         });
                         continue;
                     }
+                    AudioEvent::Disconnected => continue,
                 };
                 let Some(session) = session else { continue };
                 if talking {

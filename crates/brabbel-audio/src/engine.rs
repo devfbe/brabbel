@@ -185,6 +185,9 @@ pub enum AudioEvent {
     /// A stream could not be connected at all and is silent until the next
     /// `AudioEngine::set_target`.
     StreamFailed(DeviceKind),
+    /// The connection to PipeWire is gone, e.g. because the daemon was
+    /// restarted. The engine stays silent; start a new one.
+    Disconnected,
 }
 
 /// Running audio for one session. Dropping it stops all audio threads.
