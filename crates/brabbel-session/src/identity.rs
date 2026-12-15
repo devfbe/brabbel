@@ -37,6 +37,8 @@ pub enum IdentityError {
     Pkcs12(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
+    #[error("the private key does not belong to the certificate")]
+    KeyMismatch,
 }
 
 /// What the certificate says about its owner, for display.
@@ -78,6 +80,18 @@ impl Identity {
             .collect::<Result<Vec<_>, _>>()?;
         let key = PrivateKeyDer::from_pem_slice(self.key_pem.as_bytes())?;
         Ok((certs, key))
+    }
+
+    /// Checks that the private key belongs to the certificate.
+    pub fn verify(&self) -> Result<(), IdentityError> {
+        let (certs, key) = self.rustls_parts()?;
+        let key = rustls::crypto::ring::sign::any_supported_type(&key)
+            .map_err(|e| IdentityError::Unsupported(e.to_string()))?;
+        match rustls::sign::CertifiedKey::new(certs, key).keys_match() {
+            Ok(()) => Ok(()),
+            Err(rustls::Error::InconsistentKeys(_)) => Err(IdentityError::KeyMismatch),
+            Err(e) => Err(IdentityError::Unsupported(e.to_string())),
+        }
     }
 
     /// SHA-256 fingerprint of the certificate, as lowercase hex.
@@ -237,6 +251,18 @@ mod tests {
         assert_eq!(fingerprint.len(), 64);
         assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
         id.rustls_parts().unwrap();
+    }
+
+    #[test]
+    fn verify_accepts_matching_and_refuses_mismatched_keys() {
+        let fixture_id = Identity::from_pkcs12(&fixture("legacy-empty-password.p12"), "").unwrap();
+        fixture_id.verify().unwrap();
+        Identity::generate("a").unwrap().verify().unwrap();
+        let mixed = Identity {
+            cert_pem: fixture_id.cert_pem.clone(),
+            key_pem: Identity::generate("b").unwrap().key_pem,
+        };
+        assert!(matches!(mixed.verify(), Err(IdentityError::KeyMismatch)));
     }
 
     #[test]

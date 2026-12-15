@@ -2,13 +2,17 @@
 //!
 //! - `$XDG_CONFIG_HOME/brabbel/config.toml`: saved servers and audio settings
 //! - `$XDG_DATA_HOME/brabbel/identity.pem`: client certificate and key (0600)
+//! - `$XDG_DATA_HOME/brabbel/identity.toml`: where the identity came from
+//! - `$XDG_DATA_HOME/brabbel/identity-backups/`: replaced identities (0600)
 //! - `$XDG_DATA_HOME/brabbel/known_servers.toml`: pinned server certificates
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use brabbel_session::{Fingerprint, Identity};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use brabbel_session::{Fingerprint, Identity, IdentityError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +138,111 @@ struct KnownServersFile {
     servers: BTreeMap<String, String>,
 }
 
+const BACKUP_DIR: &str = "identity-backups";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdentitySource {
+    #[default]
+    Generated,
+    Mumble,
+    File,
+}
+
+/// Where the current identity came from and when it was installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdentityMeta {
+    pub source: IdentitySource,
+    /// Stored as seconds since the Unix epoch.
+    #[serde(with = "unix_secs")]
+    pub since: SystemTime,
+}
+
+impl Default for IdentityMeta {
+    fn default() -> Self {
+        Self {
+            source: IdentitySource::Generated,
+            since: UNIX_EPOCH,
+        }
+    }
+}
+
+mod unix_secs {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(time: &SystemTime, s: S) -> Result<S::Ok, S::Error> {
+        let secs = time
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        s.serialize_u64(secs)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
+        Ok(UNIX_EPOCH + Duration::from_secs(u64::deserialize(d)?))
+    }
+}
+
+/// A replaced identity kept in `identity-backups/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityBackup {
+    pub path: PathBuf,
+    pub created: SystemTime,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MumbleImportError {
+    #[error("No Mumble 1.5 certificate found")]
+    NotFound,
+    #[error("No Mumble 1.5 certificate found")]
+    NoCertificate,
+    #[error(transparent)]
+    Invalid(IdentityError),
+}
+
+/// The official client's (1.5 and newer) settings file.
+// Consumed by the preferences UI in a later task.
+#[allow(dead_code)]
+pub fn mumble_settings_path() -> PathBuf {
+    gtk::glib::user_config_dir()
+        .join("Mumble")
+        .join("Mumble")
+        .join("mumble_settings.json")
+}
+
+/// Reads the certificate from a `mumble_settings.json`: base64 of a PKCS#12
+/// file with an empty password.
+// Consumed by the preferences UI in a later task.
+#[allow(dead_code)]
+pub fn read_mumble_certificate(path: &Path) -> Result<Identity, MumbleImportError> {
+    use base64::Engine;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(MumbleImportError::NotFound);
+        }
+        Err(e) => {
+            return Err(MumbleImportError::Invalid(IdentityError::Pkcs12(
+                e.to_string(),
+            )));
+        }
+    };
+    let json: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| MumbleImportError::Invalid(IdentityError::Pkcs12(e.to_string())))?;
+    let encoded = json
+        .get("certificate")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or(MumbleImportError::NoCertificate)?;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|e| MumbleImportError::Invalid(IdentityError::Pkcs12(e.to_string())))?;
+    Identity::from_pkcs12(&der, "").map_err(MumbleImportError::Invalid)
+}
+
 /// Paths of all persistent files.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -191,6 +300,112 @@ impl Store {
         let mut known: KnownServersFile = read_toml(&self.known_servers_path()).unwrap_or_default();
         known.servers.insert(server.key(), hex::encode(fingerprint));
         write_toml(&self.known_servers_path(), &known)
+    }
+
+    fn identity_meta_path(&self) -> PathBuf {
+        self.data_dir.join("identity.toml")
+    }
+
+    fn backup_dir(&self) -> PathBuf {
+        self.data_dir.join(BACKUP_DIR)
+    }
+
+    /// Source and install date of the current identity; without metadata
+    /// it counts as generated at the time `identity.pem` was last written.
+    #[allow(dead_code)]
+    pub fn identity_meta(&self) -> IdentityMeta {
+        read_toml(&self.identity_meta_path()).unwrap_or_else(|| IdentityMeta {
+            source: IdentitySource::Generated,
+            since: std::fs::metadata(self.identity_path())
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH),
+        })
+    }
+
+    /// Installs `new` as the identity. The current one is copied to
+    /// `identity-backups/` first (the result is `None` when there was none).
+    /// Nothing is written when the key does not match the certificate.
+    #[allow(dead_code)]
+    pub fn replace_identity(
+        &self,
+        new: &Identity,
+        source: IdentitySource,
+    ) -> std::io::Result<Option<IdentityBackup>> {
+        new.verify().map_err(std::io::Error::other)?;
+        let backup = self.backup_current_identity()?;
+        let pem = format!("{}{}", new.cert_pem, new.key_pem).replace("\r\n", "\n");
+        write_atomic(&self.identity_path(), pem.as_bytes(), Some(0o600))?;
+        let meta = IdentityMeta {
+            source,
+            since: SystemTime::now(),
+        };
+        write_toml(&self.identity_meta_path(), &meta)?;
+        Ok(backup)
+    }
+
+    fn backup_current_identity(&self) -> std::io::Result<Option<IdentityBackup>> {
+        let current = match std::fs::read(self.identity_path()) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let now = SystemTime::now();
+        let secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let stamp = gtk::glib::DateTime::from_unix_utc(secs as i64)
+            .and_then(|t| t.format("%Y%m%dT%H%M%SZ"))
+            .map_err(std::io::Error::other)?;
+        let dir = self.backup_dir();
+        let mut path = dir.join(format!("{stamp}.pem"));
+        for n in 2.. {
+            if !path.exists() {
+                break;
+            }
+            path = dir.join(format!("{stamp}-{n}.pem"));
+        }
+        write_atomic(&path, &current, Some(0o600))?;
+        let fingerprint = Identity::from_pem(&String::from_utf8_lossy(&current))
+            .ok()
+            .and_then(|i| i.fingerprint().ok())
+            .unwrap_or_default();
+        Ok(Some(IdentityBackup {
+            path,
+            created: now,
+            fingerprint,
+        }))
+    }
+
+    /// Backups, newest first; files that are not identities are skipped.
+    #[allow(dead_code)]
+    pub fn identity_backups(&self) -> Vec<IdentityBackup> {
+        let Ok(entries) = std::fs::read_dir(self.backup_dir()) else {
+            return Vec::new();
+        };
+        let mut backups: Vec<IdentityBackup> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "pem"))
+            .filter_map(|e| {
+                let path = e.path();
+                let identity = Identity::from_pem(&std::fs::read_to_string(&path).ok()?).ok()?;
+                Some(IdentityBackup {
+                    created: e.metadata().ok()?.modified().ok()?,
+                    fingerprint: identity.fingerprint().ok()?,
+                    path,
+                })
+            })
+            .collect();
+        backups.sort_by(|a, b| b.created.cmp(&a.created).then(b.path.cmp(&a.path)));
+        backups
+    }
+
+    /// Makes a backup the current identity (backing up the current one).
+    #[allow(dead_code)]
+    pub fn restore_identity(
+        &self,
+        backup: &IdentityBackup,
+    ) -> std::io::Result<Option<IdentityBackup>> {
+        let identity = Identity::from_pem(&std::fs::read_to_string(&backup.path)?)
+            .map_err(std::io::Error::other)?;
+        self.replace_identity(&identity, IdentitySource::File)
     }
 
     /// Loads the client identity, generating and saving one on first use.
@@ -401,5 +616,128 @@ mod tests {
             std::fs::read_to_string(store.identity_path()).unwrap(),
             "garbage"
         );
+    }
+
+    const LEGACY_P12: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../brabbel-session/tests/fixtures/legacy-empty-password.p12"
+    ));
+
+    fn fixture_identity() -> Identity {
+        Identity::from_pkcs12(LEGACY_P12, "").unwrap()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn replacing_keeps_a_private_backup() {
+        let (_dir, store) = store();
+        let a = store.load_or_create_identity().unwrap();
+        let b = fixture_identity();
+        let backup = store
+            .replace_identity(&b, IdentitySource::File)
+            .unwrap()
+            .unwrap();
+        let current = store.load_or_create_identity().unwrap();
+        assert_eq!(current.fingerprint().unwrap(), b.fingerprint().unwrap());
+        let backups = store.identity_backups();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].fingerprint, a.fingerprint().unwrap());
+        assert_eq!(backups[0].path, backup.path);
+        assert_eq!(mode(&backups[0].path), 0o600);
+        assert_eq!(mode(&store.identity_path()), 0o600);
+        assert_eq!(store.identity_meta().source, IdentitySource::File);
+        let written = std::fs::read_to_string(store.identity_path()).unwrap();
+        assert!(!written.contains('\r'));
+    }
+
+    #[test]
+    fn restore_swaps_back_and_backs_up_the_current_one() {
+        let (_dir, store) = store();
+        let a = store.load_or_create_identity().unwrap();
+        let b = fixture_identity();
+        store.replace_identity(&b, IdentitySource::Mumble).unwrap();
+        let backup = store.identity_backups().remove(0);
+        store.restore_identity(&backup).unwrap();
+        let current = store.load_or_create_identity().unwrap();
+        assert_eq!(current.fingerprint().unwrap(), a.fingerprint().unwrap());
+        let fingerprints: Vec<_> = store
+            .identity_backups()
+            .into_iter()
+            .map(|b| b.fingerprint)
+            .collect();
+        assert!(fingerprints.contains(&b.fingerprint().unwrap()));
+    }
+
+    #[test]
+    fn failed_write_leaves_identity_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, store) = store();
+        let a = store.load_or_create_identity().unwrap();
+        std::fs::create_dir_all(store.data_dir.join(BACKUP_DIR)).unwrap();
+        let readonly = std::fs::Permissions::from_mode(0o500);
+        std::fs::set_permissions(&store.data_dir, readonly).unwrap();
+        let result = store.replace_identity(&fixture_identity(), IdentitySource::File);
+        std::fs::set_permissions(&store.data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        let current = store.load_or_create_identity().unwrap();
+        assert_eq!(current.fingerprint().unwrap(), a.fingerprint().unwrap());
+    }
+
+    #[test]
+    fn mismatched_key_is_refused() {
+        let (_dir, store) = store();
+        let a = store.load_or_create_identity().unwrap();
+        let before = std::fs::read_to_string(store.identity_path()).unwrap();
+        let mixed = Identity {
+            cert_pem: fixture_identity().cert_pem,
+            key_pem: a.key_pem.clone(),
+        };
+        assert!(
+            store
+                .replace_identity(&mixed, IdentitySource::File)
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.identity_path()).unwrap(),
+            before
+        );
+        assert!(store.identity_backups().is_empty());
+        assert!(!store.data_dir.join(BACKUP_DIR).exists());
+    }
+
+    #[test]
+    fn mumble_settings_certificate_is_read() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mumble_settings.json");
+        assert!(matches!(
+            read_mumble_certificate(&path),
+            Err(MumbleImportError::NotFound)
+        ));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(LEGACY_P12);
+        std::fs::write(
+            &path,
+            format!(r#"{{"certificate": "{b64}", "audio": {{}}}}"#),
+        )
+        .unwrap();
+        let id = read_mumble_certificate(&path).unwrap();
+        assert_eq!(
+            id.fingerprint().unwrap(),
+            fixture_identity().fingerprint().unwrap()
+        );
+        std::fs::write(&path, "{}").unwrap();
+        assert!(matches!(
+            read_mumble_certificate(&path),
+            Err(MumbleImportError::NoCertificate)
+        ));
+        std::fs::write(&path, r#"{"certificate": "!!"}"#).unwrap();
+        assert!(matches!(
+            read_mumble_certificate(&path),
+            Err(MumbleImportError::Invalid(_))
+        ));
     }
 }
