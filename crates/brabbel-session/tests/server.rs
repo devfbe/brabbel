@@ -69,8 +69,11 @@ async fn start_server_with(
         wait_for_port(port).await;
         first.kill().await.unwrap();
         let sql = format!(
-            "INSERT INTO channels VALUES (1, 1, 0, 'Described', 1); \
-             INSERT INTO channel_info VALUES (1, 1, 0, '{description}');"
+            "INSERT INTO channels (server_id, channel_id, parent_id, name, inheritacl) \
+             VALUES (1, 1, 0, 'Described', 1); \
+             INSERT INTO channel_info (server_id, channel_id, key, value) \
+             VALUES (1, 1, 0, '{}');",
+            description.replace('\'', "''")
         );
         let status = std::process::Command::new("sqlite3")
             .arg(&db)
