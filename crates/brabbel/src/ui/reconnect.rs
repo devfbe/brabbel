@@ -17,9 +17,12 @@ use crate::store::ServerEntry;
 
 const MAX_DELAY_SECS: u64 = 30;
 const TICK: Duration = Duration::from_secs(1);
+/// A reconnected session that lasts this long starts the delays afresh
+/// when it is lost.
+const STABLE_SESSION: Duration = Duration::from_secs(30);
 
 /// Delays between reconnect attempts: 1, 2, 4, 8, 16, then 30 s for ever.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
     attempt: u32,
 }
@@ -39,6 +42,15 @@ impl Backoff {
     pub fn attempt(&self) -> u32 {
         self.attempt
     }
+}
+
+/// The backoff for a connection lost after `connected_for`: the one it was
+/// reconnected with if it did not last, so a server that drops clients
+/// right after the sync is not hammered every second.
+pub fn backoff_after_loss(previous: Option<Backoff>, connected_for: Duration) -> Backoff {
+    previous
+        .filter(|_| connected_for < STABLE_SESSION)
+        .unwrap_or_default()
 }
 
 /// The state of an automatic reconnect, from the lost connection until the
@@ -174,7 +186,10 @@ impl App {
             let mut retry = self.retry.borrow_mut();
             let retry = retry.get_or_insert_with(|| Retry {
                 generation,
-                backoff: Backoff::default(),
+                backoff: backoff_after_loss(
+                    conn.backoff,
+                    conn.connected_at.map_or(Duration::ZERO, |at| at.elapsed()),
+                ),
                 channel: conn.own_channel(),
                 muted: conn.muted,
                 deafened: conn.deafened,
@@ -244,8 +259,9 @@ impl App {
         self.controls.set_deafened(retry.deafened);
         self.session.set_self_state(muted, retry.deafened);
         let (back_in, moves) = {
-            let conn = self.conn.borrow();
-            let Some(conn) = conn.as_ref() else { return };
+            let mut conn = self.conn.borrow_mut();
+            let Some(conn) = conn.as_mut() else { return };
+            conn.backoff = Some(retry.backoff);
             if retry.deafened {
                 conn.handle.send(Command::SetSelfDeaf(true));
             } else if retry.muted {
@@ -286,6 +302,33 @@ mod tests {
         let delays: Vec<u64> = (0..8).map(|_| backoff.next_delay().as_secs()).collect();
         assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(backoff.attempt(), 8);
+    }
+
+    #[test]
+    fn backoff_continues_after_short_sessions() {
+        let mut used = Backoff::default();
+        for _ in 0..3 {
+            used.next_delay();
+        }
+        // The first loss starts at 1 s.
+        assert_eq!(backoff_after_loss(None, Duration::ZERO), Backoff::default());
+        assert_eq!(
+            backoff_after_loss(None, Duration::from_secs(3600)),
+            Backoff::default()
+        );
+        // A reconnect that dropped again soon goes on with 8 s.
+        let mut short = backoff_after_loss(Some(used), Duration::from_secs(5));
+        assert_eq!(short.attempt(), 3);
+        assert_eq!(short.next_delay(), Duration::from_secs(8));
+        assert_eq!(
+            backoff_after_loss(Some(used), STABLE_SESSION - Duration::from_millis(1)),
+            used
+        );
+        // One that lasted starts afresh.
+        assert_eq!(
+            backoff_after_loss(Some(used), STABLE_SESSION),
+            Backoff::default()
+        );
     }
 
     #[test]

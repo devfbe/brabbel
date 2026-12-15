@@ -25,7 +25,10 @@ session as before, also when it happens during a reconnect attempt: a
 password change shows the password dialog, a changed server certificate
 the trust dialog. The user's own disconnect never reconnects.
 
-Attempts wait 1, 2, 4, 8, 16 and then 30 seconds, without a limit. When
+Attempts wait 1, 2, 4, 8, 16 and then 30 seconds, without a limit. A
+reconnected session that is lost again within 30 seconds goes on with the
+delays where they were, so a server that drops clients right after the
+sync is not hit every second; one that lasted longer starts at 1 s. When
 `gio::NetworkMonitor` reports the network as available, the next attempt
 starts at once; so does the "Now" button. "Cancel", the disconnect button
 and closing the window end the wait.

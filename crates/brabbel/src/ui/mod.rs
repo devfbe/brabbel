@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
@@ -64,6 +64,9 @@ struct Connection {
     description_requests: HashSet<u32>,
     /// Users whose comment was requested and has not arrived yet.
     comment_requests: HashSet<u32>,
+    connected_at: Option<Instant>,
+    /// The reconnect backoff this connection came back with, if it did.
+    backoff: Option<reconnect::Backoff>,
 }
 
 impl Connection {
@@ -387,6 +390,8 @@ impl App {
             descriptions: HashMap::new(),
             description_requests: HashSet::new(),
             comment_requests: HashSet::new(),
+            connected_at: None,
+            backoff: None,
         });
 
         let mut events = session.events;
@@ -522,6 +527,7 @@ impl App {
             return;
         };
         conn.own = Some(own_session);
+        conn.connected_at = Some(Instant::now());
         conn.tree_dirty = true;
         match AudioEngine::start(
             conn.handle.clone(),
