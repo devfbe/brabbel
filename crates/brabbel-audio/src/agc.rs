@@ -8,7 +8,11 @@
 //! (0.06 dB per frame, 6 dB/s). On other frames the gain is frozen, so
 //! pauses never pull up room noise. The gain is ramped linearly across each
 //! frame, and a per-frame peak limiter keeps the output within +-0.98
-//! without added latency.
+//! without added latency. Because the limiter has no look-ahead, a loud onset
+//! can step the gain at the start of its frame.
+//!
+//! The processor is never a passthrough: even at 0 dB it limits peaks and
+//! replaces non-finite samples. Callers must skip it when the AGC is off.
 
 use crate::{FRAME, level_db};
 
@@ -18,6 +22,7 @@ const FALL_DB_PER_FRAME: f32 = 2.0;
 const RISE_DB_PER_FRAME: f32 = 0.06;
 const PEAK_LIMIT: f32 = 0.98;
 
+/// Automatic gain control state. See the module documentation.
 pub struct Agc {
     gain_db: f32,
     /// Linear gain at the end of the previous frame, including the limiter.
@@ -42,6 +47,11 @@ impl Agc {
         self.gain_db
     }
 
+    /// Applies the gain to one frame in place.
+    ///
+    /// `speech` is the caller's decision that this frame contains speech;
+    /// only then does the gain adapt, otherwise it is frozen. `max_gain_db`
+    /// caps the gain at once, even if it was higher before.
     pub fn process(&mut self, frame: &mut [f32; FRAME], speech: bool, max_gain_db: f32) {
         for s in frame.iter_mut() {
             if !s.is_finite() {
@@ -124,6 +134,7 @@ mod tests {
         let mut agc = Agc::new();
         run(&mut agc, 0.001, true, 20.0, 1000);
         assert!(agc.gain_db() <= 20.0 + 1e-3);
+        assert!(agc.gain_db() > 19.9, "{}", agc.gain_db());
     }
 
     #[test]
@@ -155,9 +166,9 @@ mod tests {
         for _ in 0..10 {
             let mut f = tone(0.5);
             agc.process(&mut f, true, 20.0);
-            assert!(f.iter().all(|s| s.abs() <= 1.0));
+            assert!(f.iter().all(|s| s.abs() <= 0.98 + 1e-6));
         }
-        assert!(agc.gain_db() <= before - 10.0, "{}", agc.gain_db());
+        assert!(agc.gain_db() <= before - 18.0, "{}", agc.gain_db());
     }
 
     #[test]
@@ -186,30 +197,82 @@ mod tests {
         for _ in 0..5 {
             let mut f = square;
             agc.process(&mut f, true, 30.0);
-            assert!(f.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            assert!(f.iter().all(|s| s.is_finite() && s.abs() <= 0.98 + 1e-6));
             assert!(agc.gain_db().is_finite());
         }
+        let mut f = [1e30; FRAME];
+        agc.process(&mut f, true, 30.0);
+        assert!(f.iter().all(|s| s.is_finite() && s.abs() <= 0.98 + 1e-6));
+        assert!(agc.gain_db().is_finite());
+    }
+
+    #[test]
+    fn recovers_after_extreme_input() {
+        let mut agc = Agc::new();
+        let square: [f32; FRAME] = std::array::from_fn(|i| if i % 2 == 0 { 1.0 } else { -1.0 });
+        for mut f in [
+            [f32::NAN; FRAME],
+            [f32::INFINITY; FRAME],
+            [f32::NEG_INFINITY; FRAME],
+            square,
+            [1e30; FRAME],
+        ] {
+            agc.process(&mut f, true, 30.0);
+        }
+        let before = agc.gain_db();
+        assert!(before.is_finite());
+        for _ in 0..100 {
+            let mut f = tone(0.01);
+            agc.process(&mut f, true, 30.0);
+            assert!(f.iter().all(|s| s.is_finite() && s.abs() <= 0.98 + 1e-6));
+            assert!(agc.gain_db().is_finite());
+        }
+        assert!(
+            agc.gain_db() > before + 5.0,
+            "{before} -> {}",
+            agc.gain_db()
+        );
     }
 
     #[test]
     fn gain_changes_without_steps() {
+        // Rising: from 0 dB towards the target.
         let mut agc = Agc::new();
+        let mut amps = vec![0.01; 40];
+        assert_smooth(&mut agc, &amps);
+        assert!(agc.gain_db() > 1.0);
+
+        // Falling: settle at a high gain, then feed frames that want about
+        // 2 dB less, while staying below the limiter.
+        let mut agc = Agc::new();
+        for _ in 0..3000 {
+            agc.process(&mut tone(0.01), true, 30.0);
+        }
+        let high = agc.gain_db();
+        amps = vec![0.01 * 10f32.powf(4.0 / 20.0); 3];
+        assert_smooth(&mut agc, &amps);
+        assert!(agc.gain_db() < high - 1.0, "{high} -> {}", agc.gain_db());
+    }
+
+    fn assert_smooth(agc: &mut Agc, amplitudes: &[f32]) {
         let mut prev: Option<f32> = None;
-        for _ in 0..40 {
-            let input = tone(0.01);
+        for &a in amplitudes {
+            let input = tone(a);
             let mut f = input;
             agc.process(&mut f, true, 30.0);
+            assert!(f.iter().all(|s| s.abs() < 0.9), "limiter must not act");
             for (o, i) in f.iter().zip(input.iter()) {
                 if i.abs() < 1e-3 {
+                    // Only truly adjacent samples are compared.
+                    prev = None;
                     continue;
                 }
                 let g_db = 20.0 * (o / i).log10();
                 if let Some(p) = prev {
-                    assert!((g_db - p).abs() <= 0.5, "{p} -> {g_db}");
+                    assert!((g_db - p).abs() <= 0.02, "{p} -> {g_db}");
                 }
                 prev = Some(g_db);
             }
         }
-        assert!(agc.gain_db() > 1.0);
     }
 }
