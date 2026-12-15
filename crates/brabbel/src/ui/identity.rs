@@ -65,9 +65,16 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 impl App {
     /// Makes `identity` the one used for new connections. While connected,
-    /// the user is offered to reconnect with it.
+    /// the user is offered to reconnect with it; a reconnect wait ends.
     pub(super) fn identity_changed(self: &Rc<Self>, identity: Identity) {
         *self.identity.borrow_mut() = Some(identity);
+        if self.retry.borrow().is_some() {
+            // An automatic attempt with the new identity could be refused
+            // for a name registered to the old one.
+            self.disconnect();
+            self.toast("Identity replaced. Reconnecting stopped; connect again to use it.");
+            return;
+        }
         if self.conn.borrow().is_none() {
             self.toast("Identity replaced");
             return;
