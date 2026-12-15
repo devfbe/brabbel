@@ -248,7 +248,13 @@ impl App {
 
         self.setup_background();
         self.watch_network();
-        self.start_devices();
+        // Connecting to PipeWire may take a moment; don't hold up the window.
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade() {
+                app.start_devices();
+            }
+        });
 
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(METER_INTERVAL, move || match weak.upgrade() {
