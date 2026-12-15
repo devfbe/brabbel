@@ -1,6 +1,7 @@
 //! The application window and the controller that connects the session,
 //! the audio engine and the widgets (ADR 0010).
 
+mod audio_restart;
 mod avatar;
 mod background;
 mod channel_info;
@@ -36,6 +37,7 @@ use gtk::{gio, glib};
 
 use crate::html::to_plain_text;
 use crate::store::{Config, ServerEntry, Store, UserPrefs};
+use audio_restart::AudioRestart;
 use push_to_talk::{PortalEvent, PushToTalkPortal};
 use reconnect::Retry;
 use server_list::{ServerAction, ServerListPage};
@@ -73,6 +75,8 @@ struct Connection {
     connected_at: Option<Instant>,
     /// The reconnect backoff this connection came back with, if it did.
     backoff: Option<reconnect::Backoff>,
+    /// Set while a new engine is to be started after PipeWire was lost.
+    audio_restart: Option<AudioRestart>,
 }
 
 impl Connection {
@@ -426,6 +430,7 @@ impl App {
             comment_requests: HashSet::new(),
             connected_at: None,
             backoff: None,
+            audio_restart: None,
         });
 
         let mut events = session.events;
@@ -1106,12 +1111,42 @@ impl App {
         }
     }
 
+    /// Starts a new engine for `conn` if one is due after PipeWire was lost.
+    /// The engine state the user set lives in `controls`, so it carries over.
+    fn restart_audio(&self, conn: &mut Connection, now: Instant) {
+        let Some(restart) = conn.audio_restart.as_mut().filter(|r| r.due(now)) else {
+            return;
+        };
+        // Voice that queued up meanwhile is stale.
+        while conn.audio_in.try_recv().is_ok() {}
+        let (targets, _) = self.device_targets();
+        match AudioEngine::start(
+            conn.handle.clone(),
+            conn.audio_in.clone(),
+            self.controls.clone(),
+            targets,
+        ) {
+            Ok(engine) => {
+                tracing::info!("audio is back");
+                conn.engine = Some(engine);
+                conn.audio_restart = None;
+            }
+            Err(err) => {
+                tracing::debug!("audio not back yet: {err}");
+                if restart.failed(now) {
+                    self.toast("Audio unavailable");
+                }
+            }
+        }
+    }
+
     /// Runs at 30 Hz: level meter, talking indicators, coalesced tree rebuilds.
     fn tick(&self) {
         let mut conn_ref = self.conn.borrow_mut();
         let Some(conn) = conn_ref.as_mut() else {
             return;
         };
+        let mut lost = false;
         if let Some(engine) = &conn.engine {
             self.session.set_level(engine.meter.level_db());
             for event in engine.events.try_iter() {
@@ -1137,7 +1172,10 @@ impl App {
                         });
                         continue;
                     }
-                    AudioEvent::Disconnected => continue,
+                    AudioEvent::Disconnected => {
+                        lost = true;
+                        continue;
+                    }
                 };
                 let Some(session) = session else { continue };
                 if talking {
@@ -1148,6 +1186,15 @@ impl App {
                 self.session.set_talking(session, talking);
             }
         }
+        let now = Instant::now();
+        if lost {
+            tracing::warn!("lost PipeWire, restarting audio");
+            conn.engine = None;
+            self.clear_audio_indicators(&conn.talking);
+            conn.talking.clear();
+            conn.audio_restart = Some(AudioRestart::new(now));
+        }
+        self.restart_audio(conn, now);
         if conn.tree_dirty && conn.model.channels.contains_key(&0) {
             conn.tree_dirty = false;
             let filter = self.config.borrow().tree_filter;

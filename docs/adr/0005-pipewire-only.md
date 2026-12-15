@@ -47,3 +47,13 @@ several nodes of that kind share the `device.name`, such as the sinks of one
 card, none of them matches and the device counts as missing. The device
 watcher runs on its own PipeWire thread, and retargeting happens on the
 engine's PipeWire thread outside the process callbacks.
+
+## Amendment (2026-12-15): PipeWire restarts
+
+brabbel reconnects after a PipeWire restart, such as
+`systemctl --user restart pipewire`. It notices the lost connection by the
+core error a vanished daemon gives. The device watcher tries again every
+second and then reports the devices afresh. During a session the audio
+engine is replaced by a new one, tried about every 2 s; mute, deafen and the
+per-user volumes carry over. If audio is not back after about 10 s, brabbel
+says "Audio unavailable" once and keeps trying.
