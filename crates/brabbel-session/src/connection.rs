@@ -1,6 +1,7 @@
 //! The session task: owns the TLS stream, the UDP socket and the crypt state.
 //! Everything runs in one task, so no state is shared or locked.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -151,7 +152,20 @@ fn handshake_error(
         .get_ref()
         .and_then(|e| e.downcast_ref::<rustls::Error>())
         .is_some_and(|e| matches!(e, rustls::Error::InvalidCertificate(_)));
+    let wraps_rustls = err
+        .get_ref()
+        .is_some_and(|e| e.downcast_ref::<rustls::Error>().is_some());
+    let interrupted = !wraps_rustls
+        && matches!(
+            err.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::UnexpectedEof
+                | ErrorKind::BrokenPipe
+                | ErrorKind::TimedOut
+        );
     match verifier.seen() {
+        _ if interrupted => SessionError::TlsIo(err.to_string()),
         Some(fingerprint) if invalid_cert => SessionError::UntrustedCertificate {
             fingerprint,
             pinned: config.pinned_fingerprint,
@@ -606,5 +620,44 @@ fn describe_denial(p: &tcp::PermissionDenied, model: &ServerModel) -> String {
         DenyType::SuperUser => "Not allowed for SuperUser".into(),
         DenyType::H9k => "Server is overloaded".into(),
         other => format!("Denied: {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    fn classify(err: Error) -> SessionError {
+        let config = ConnectConfig::new("localhost", 64738, "u");
+        let (_, verifier) = tls::client_config(None, None).unwrap();
+        handshake_error(err, &verifier, &config)
+    }
+
+    #[test]
+    fn handshake_io_errors_are_tls_io() {
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::BrokenPipe,
+            ErrorKind::TimedOut,
+        ] {
+            assert!(
+                matches!(classify(Error::from(kind)), SessionError::TlsIo(_)),
+                "{kind:?}"
+            );
+        }
+        assert!(matches!(
+            classify(Error::from(ErrorKind::PermissionDenied)),
+            SessionError::Tls(_)
+        ));
+        let tls_err = Error::new(
+            ErrorKind::InvalidData,
+            rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure),
+        );
+        assert!(matches!(classify(tls_err), SessionError::Tls(_)));
+        let wrapped = Error::new(ErrorKind::UnexpectedEof, rustls::Error::General("x".into()));
+        assert!(matches!(classify(wrapped), SessionError::Tls(_)));
     }
 }

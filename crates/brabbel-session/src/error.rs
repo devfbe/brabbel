@@ -16,6 +16,10 @@ pub enum SessionError {
     TlsSetup(String),
     #[error("TLS handshake failed: {0}")]
     Tls(String),
+    /// The connection broke during the TLS handshake (reset, EOF, timeout),
+    /// as opposed to the peer rejecting it.
+    #[error("TLS handshake interrupted: {0}")]
+    TlsIo(String),
     /// The server certificate is neither publicly trusted nor pinned. The UI
     /// should ask the user and reconnect with `pinned_fingerprint` set.
     #[error("the server certificate is not trusted")]
@@ -40,6 +44,20 @@ pub enum SessionError {
     Protocol(String),
 }
 
+impl SessionError {
+    /// Whether retrying the same connection later may succeed.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::ConnectionLost(_)
+                | Self::Timeout
+                | Self::Connect(_)
+                | Self::Resolve(_)
+                | Self::TlsIo(_)
+        )
+    }
+}
+
 impl From<TlsSetupError> for SessionError {
     fn from(err: TlsSetupError) -> Self {
         Self::TlsSetup(err.to_string())
@@ -52,5 +70,43 @@ impl From<DecodeError> for SessionError {
             DecodeError::Io(io) => Self::ConnectionLost(io.to_string()),
             other => Self::Protocol(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_errors() {
+        let s = || "x".to_string();
+        assert!(SessionError::ConnectionLost(s()).is_transient());
+        assert!(SessionError::Timeout.is_transient());
+        assert!(SessionError::Connect(s()).is_transient());
+        assert!(SessionError::Resolve(s()).is_transient());
+        assert!(SessionError::TlsIo(s()).is_transient());
+
+        assert!(!SessionError::Tls(s()).is_transient());
+        assert!(!SessionError::TlsSetup(s()).is_transient());
+        assert!(!SessionError::Protocol(s()).is_transient());
+        for ban in [false, true] {
+            let kicked = SessionError::Kicked {
+                by: None,
+                reason: None,
+                ban,
+            };
+            assert!(!kicked.is_transient());
+        }
+        let rejected = SessionError::Rejected {
+            kind: RejectType::None,
+            reason: s(),
+        };
+        assert!(!rejected.is_transient());
+        let untrusted = SessionError::UntrustedCertificate {
+            fingerprint: [0u8; 32],
+            pinned: None,
+        };
+        assert!(!untrusted.is_transient());
+        assert!(!SessionError::ServerTooOld(s()).is_transient());
     }
 }
