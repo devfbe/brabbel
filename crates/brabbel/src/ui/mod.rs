@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
+use brabbel_audio::devices::DeviceKind;
 use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
@@ -1120,7 +1121,10 @@ impl App {
                     }
                     AudioEvent::StreamFailed(kind) => {
                         tracing::warn!("{kind:?} audio stream could not be connected");
-                        self.toast("Audio device unavailable");
+                        self.toast(match kind {
+                            DeviceKind::Input => "Microphone unavailable",
+                            DeviceKind::Output => "Output unavailable",
+                        });
                         continue;
                     }
                 };
