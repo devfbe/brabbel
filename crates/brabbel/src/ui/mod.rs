@@ -863,6 +863,7 @@ impl App {
                 session,
                 name: user.name.clone(),
                 registered: user.user_id.is_some(),
+                has_certificate: user.hash.is_some(),
                 channel: match channel {
                     Some(c) if c.name.is_empty() && c.parent.is_none() => "Root".to_string(),
                     Some(c) => c.name.clone(),

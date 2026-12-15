@@ -23,6 +23,8 @@ pub struct UserCardInfo {
     pub name: String,
     /// The user is registered on the server.
     pub registered: bool,
+    /// The user has a certificate, so the settings are remembered.
+    pub has_certificate: bool,
     pub channel: String,
     /// The own user gets the comment only.
     pub own: bool,
@@ -102,7 +104,7 @@ pub fn show(
             .build(),
     );
     if !info.own {
-        body.append(&settings(&info.prefs, on_prefs));
+        body.append(&settings(&info.prefs, info.has_certificate, on_prefs));
     }
     let popover = gtk::Popover::builder()
         .child(
@@ -156,7 +158,11 @@ pub fn show(
 
 /// The volume slider and the two switches. Every change reports the whole
 /// settings.
-fn settings(prefs: &UserPrefs, on_prefs: impl Fn(UserPrefs) + 'static) -> gtk::Box {
+fn settings(
+    prefs: &UserPrefs,
+    has_certificate: bool,
+    on_prefs: impl Fn(UserPrefs) + 'static,
+) -> gtk::Box {
     let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 200.0, 5.0);
     volume.set_draw_value(false);
     volume.set_hexpand(true);
@@ -221,10 +227,17 @@ fn settings(prefs: &UserPrefs, on_prefs: impl Fn(UserPrefs) + 'static) -> gtk::B
     section.append(&dim_label("Volume for you"));
     section.append(&slider_row);
     section.append(&list);
-    section.append(&dim_label(
-        "Remembered by certificate, even if the name changes.",
-    ));
+    section.append(&dim_label(prefs_note(has_certificate)));
     section
+}
+
+/// How long the settings last: settings are keyed by certificate only.
+fn prefs_note(has_certificate: bool) -> &'static str {
+    if has_certificate {
+        "Remembered by certificate, even if the name changes."
+    } else {
+        "For this session only (no certificate)."
+    }
 }
 
 impl UserCard {
@@ -291,6 +304,20 @@ impl UserCard {
                 .height_request(32)
                 .halign(gtk::Align::Center)
                 .build(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefs_note;
+
+    #[test]
+    fn users_without_certificate_get_session_only_settings() {
+        assert_eq!(prefs_note(false), "For this session only (no certificate).");
+        assert_eq!(
+            prefs_note(true),
+            "Remembered by certificate, even if the name changes."
         );
     }
 }
