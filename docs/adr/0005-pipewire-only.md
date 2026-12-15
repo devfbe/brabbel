@@ -26,3 +26,16 @@ ring buffers (`rtrb`); they never block, lock or allocate.
 
 No support for systems without PipeWire. Audio routing is configured with the
 desktop's own tools.
+
+## Amendment (2026-12-15)
+
+brabbel now offers a device choice: Preferences → Audio lists the PipeWire
+input and output nodes, and the session's audio popover links there with
+"Devices…". A chosen device is stored as its `node.name` and `device.name`
+and given to the stream as `target.object`, so the session manager links the
+stream there. "System default" sets no target and still leaves routing to the
+session manager, as before. When the chosen device is missing, the stream
+connects without a target and uses the default. When it returns, the stream
+moves back to it. A change in presence must hold for about 2 s before brabbel
+acts. The device watcher runs on its own PipeWire thread, and retargeting
+happens on the engine's PipeWire thread outside the process callbacks.

@@ -39,6 +39,17 @@ pub struct AudioSettings {
     pub agc_max_gain_db: f32,
     /// Push-to-talk instead of voice activation (ADR 0011).
     pub push_to_talk: bool,
+    /// The chosen devices; `None` is the system default.
+    pub input_device: Option<DeviceSetting>,
+    pub output_device: Option<DeviceSetting>,
+}
+
+/// A chosen audio device: its `node.name`, and its `device.name`, which
+/// finds it again when the node is renamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSetting {
+    pub node: String,
+    pub device: Option<String>,
 }
 
 impl Default for AudioSettings {
@@ -49,6 +60,8 @@ impl Default for AudioSettings {
             agc: true,
             agc_max_gain_db: 20.0,
             push_to_talk: false,
+            input_device: None,
+            output_device: None,
         }
     }
 }
@@ -516,6 +529,11 @@ mod tests {
                 agc: false,
                 agc_max_gain_db: 12.5,
                 push_to_talk: true,
+                input_device: Some(DeviceSetting {
+                    node: "alsa_input.x".into(),
+                    device: Some("alsa_card.x".into()),
+                }),
+                output_device: None,
             },
             notifications: NotificationSettings {
                 keep_running: false,
@@ -612,6 +630,39 @@ mod tests {
         let audio = store.load_config().audio;
         assert!(!audio.agc);
         assert_eq!(audio.agc_max_gain_db, 12.5);
+    }
+
+    #[test]
+    fn old_config_has_no_devices() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        std::fs::write(
+            store.config_path(),
+            "[audio]\nthreshold_db = -40.0\nnoise_suppression = false\npush_to_talk = true\n",
+        )
+        .unwrap();
+        let audio = store.load_config().audio;
+        assert_eq!(audio.input_device, None);
+        assert_eq!(audio.output_device, None);
+    }
+
+    #[test]
+    fn device_setting_round_trip() {
+        let (_dir, store) = store();
+        let mut config = Config::default();
+        config.audio.input_device = Some(DeviceSetting {
+            node: "alsa_input.usb-mic".into(),
+            device: Some("alsa_card.usb-mic".into()),
+        });
+        config.audio.output_device = Some(DeviceSetting {
+            node: "bluez_output.AA.1".into(),
+            device: None,
+        });
+        store.save_config(&config).unwrap();
+        assert_eq!(store.load_config(), config);
+        config.audio.output_device = None;
+        store.save_config(&config).unwrap();
+        assert_eq!(store.load_config().audio.output_device, None);
     }
 
     #[test]

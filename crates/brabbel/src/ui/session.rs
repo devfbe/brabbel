@@ -51,6 +51,8 @@ pub enum SessionAction {
     /// The on-screen talk button was pressed or released.
     TalkPressed(bool),
     ConfigureShortcut,
+    /// "Devices…" in the audio popover.
+    OpenDevices,
     /// The info card of a channel opened and needs its description.
     RequestChannelBlob(u32),
     SetTreeFilter(TreeFilter),
@@ -452,6 +454,16 @@ impl SessionPage {
             if !updating.get() {
                 action(SessionAction::SetPushToTalk(on));
             }
+        });
+        let action = on_action.clone();
+        self.audio.devices.connect_clicked(move |button| {
+            if let Some(popover) = button
+                .ancestor(gtk::Popover::static_type())
+                .and_downcast::<gtk::Popover>()
+            {
+                popover.popdown();
+            }
+            action(SessionAction::OpenDevices);
         });
         let action = on_action.clone();
         self.audio
@@ -858,6 +870,7 @@ struct AudioSettingsView {
     agc_max_gain: gtk::Scale,
     agc_max_gain_label: gtk::Label,
     loopback: adw::SwitchRow,
+    devices: gtk::Button,
 }
 
 impl AudioSettingsView {
@@ -976,6 +989,10 @@ impl AudioSettingsView {
         list.append(&agc);
         list.append(&agc_max_gain_row);
         list.append(&loopback);
+        let devices = gtk::Button::builder()
+            .label("Devices…")
+            .halign(gtk::Align::End)
+            .build();
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -989,6 +1006,7 @@ impl AudioSettingsView {
         content.append(&modes);
         content.append(&mode_stack);
         content.append(&list);
+        content.append(&devices);
         Self {
             content,
             voice_activation,
@@ -1004,6 +1022,7 @@ impl AudioSettingsView {
             agc_max_gain,
             agc_max_gain_label,
             loopback,
+            devices,
         }
     }
 }

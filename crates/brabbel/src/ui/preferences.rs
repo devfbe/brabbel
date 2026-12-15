@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
+use brabbel_audio::devices::DeviceKind;
 use brabbel_session::{Identity, KeyType};
 use gtk::{gio, glib};
 
@@ -13,6 +14,11 @@ use crate::store::{IdentitySource, NotificationSettings};
 
 /// Opens Preferences on the Identity page.
 pub fn show(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
+    show_page(parent, app, "identity");
+}
+
+/// Opens Preferences on the page with this name.
+pub fn show_page(parent: &impl IsA<gtk::Widget>, app: &Rc<App>, page_name: &str) {
     let dialog = adw::PreferencesDialog::new();
     let page = adw::PreferencesPage::builder()
         .name("identity")
@@ -20,10 +26,24 @@ pub fn show(parent: &impl IsA<gtk::Widget>, app: &Rc<App>) {
         .icon_name("avatar-default-symbolic")
         .build();
     dialog.add(&page);
+    dialog.add(&audio_page(app));
     dialog.add(&notifications_page(app));
-    dialog.set_visible_page_name("identity");
+    dialog.set_visible_page_name(page_name);
     fill_identity_page(&page, app, dialog.upcast_ref(), &Rc::default());
     dialog.present(Some(parent));
+}
+
+fn audio_page(app: &Rc<App>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .name("audio")
+        .title("Audio")
+        .icon_name("audio-speakers-symbolic")
+        .build();
+    let group = adw::PreferencesGroup::builder().title("Devices").build();
+    group.add(&app.device_row(DeviceKind::Input));
+    group.add(&app.device_row(DeviceKind::Output));
+    page.add(&group);
+    page
 }
 
 type Setting = fn(&mut NotificationSettings) -> &mut bool;

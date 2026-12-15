@@ -5,6 +5,7 @@ mod avatar;
 mod background;
 mod channel_info;
 mod chat;
+mod devices;
 mod dialogs;
 mod identicon;
 mod identity;
@@ -25,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, StreamTargets, TransmitMode};
+use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
     SessionHandle, TextTarget,
@@ -111,6 +112,7 @@ pub struct App {
     generation: Cell<u64>,
     save_pending: Cell<bool>,
     background: RefCell<background::Background>,
+    devices: devices::Devices,
 }
 
 impl App {
@@ -178,6 +180,7 @@ impl App {
                 generation: Cell::new(0),
                 save_pending: Cell::new(false),
                 background: RefCell::default(),
+                devices: devices::Devices::default(),
             }
         });
         this.setup();
@@ -245,6 +248,7 @@ impl App {
 
         self.setup_background();
         self.watch_network();
+        self.start_devices();
 
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(METER_INTERVAL, move || match weak.upgrade() {
@@ -571,7 +575,7 @@ impl App {
             conn.handle.clone(),
             conn.audio_in.clone(),
             self.controls.clone(),
-            StreamTargets::default(),
+            self.device_targets(),
         ) {
             Ok(engine) => conn.engine = Some(engine),
             Err(err) => {
@@ -977,6 +981,9 @@ impl App {
                 }
             }
             SessionAction::TalkPressed(pressed) => self.set_talk_pressed(pressed),
+            SessionAction::OpenDevices => {
+                preferences::show_page(&self.window, self, "audio");
+            }
             SessionAction::ConfigureShortcut => {
                 if let Some(portal) = self.push_to_talk.borrow().as_ref() {
                     portal.configure();
@@ -1094,10 +1101,15 @@ impl App {
                     }
                     AudioEvent::TargetFailed(kind) => {
                         tracing::warn!("{kind:?} device unavailable, using the default");
+                        self.toast(&format!(
+                            "Could not use {}; using the system default",
+                            self.device_label(kind)
+                        ));
                         continue;
                     }
                     AudioEvent::StreamFailed(kind) => {
-                        tracing::error!("{kind:?} audio stream could not be connected");
+                        tracing::warn!("{kind:?} audio stream could not be connected");
+                        self.toast("Audio device unavailable");
                         continue;
                     }
                 };

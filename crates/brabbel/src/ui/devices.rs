@@ -1,0 +1,540 @@
+//! The chosen microphone and output: watches PipeWire for devices, keeps the
+//! running streams on the stored choice while devices come and go, and fills
+//! the device rows of Preferences.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use brabbel_audio::StreamTargets;
+use brabbel_audio::devices::{AudioDevice, Debounce, DeviceKind, DeviceMonitor, resolve};
+use gtk::glib;
+
+use super::App;
+use crate::store::{AudioSettings, DeviceSetting};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const KINDS: [DeviceKind; 2] = [DeviceKind::Input, DeviceKind::Output];
+
+/// Device state owned by [`App`].
+#[derive(Default)]
+pub struct Devices {
+    monitor: RefCell<Option<DeviceMonitor>>,
+    /// The latest list; meaningful once `received` is set.
+    list: RefCell<Vec<AudioDevice>>,
+    received: Cell<bool>,
+    input: RefCell<Watch>,
+    output: RefCell<Watch>,
+    /// Open Preferences rows, rebuilt when the list changes.
+    rows: RefCell<Vec<(DeviceKind, glib::WeakRef<adw::ComboRow>)>>,
+    /// Set while rows are rebuilt, so their selection changes store nothing.
+    updating: Cell<bool>,
+}
+
+impl Devices {
+    fn watch(&self, kind: DeviceKind) -> &RefCell<Watch> {
+        match kind {
+            DeviceKind::Input => &self.input,
+            DeviceKind::Output => &self.output,
+        }
+    }
+}
+
+/// Presence of the stored device of one kind and what the engine was told.
+#[derive(Default)]
+struct Watch {
+    /// `None` until the first list after start or a new choice.
+    debounce: Option<Debounce>,
+    /// The settled presence.
+    present: bool,
+    /// The last label seen for the stored device.
+    label: Option<String>,
+    /// The target the running engine was last given.
+    applied: Option<String>,
+}
+
+impl Watch {
+    /// Starts over for a new choice, taking the current presence as settled.
+    fn reset(&mut self, found: Option<&AudioDevice>) {
+        self.debounce = Some(Debounce::new(found.is_some()));
+        self.present = found.is_some();
+        self.label = found.map(|d| d.label.clone());
+    }
+
+    /// Feeds the current match of the stored device `node`; returns a notice
+    /// once a change in presence has settled.
+    fn update(&mut self, found: Option<&AudioDevice>, node: &str, now: Instant) -> Option<Notice> {
+        let Some(debounce) = self.debounce.as_mut() else {
+            self.reset(found);
+            return None;
+        };
+        if let Some(device) = found {
+            self.label = Some(device.label.clone());
+        }
+        let present = debounce.update(found.is_some(), now)?;
+        self.present = present;
+        let label = self.label.clone().unwrap_or_else(|| node.to_string());
+        Some(if present {
+            Notice::Back(label)
+        } else {
+            Notice::Gone(label)
+        })
+    }
+
+    /// The target the stream should have now, or `None` to leave it as it
+    /// is while a disappearance has not settled.
+    fn wanted(&self, found: Option<&AudioDevice>) -> Option<Option<String>> {
+        if !self.present {
+            return Some(None);
+        }
+        found.map(|d| Some(d.node_name.clone()))
+    }
+}
+
+/// A settled change of the stored device, shown during a session.
+#[derive(Debug, PartialEq)]
+enum Notice {
+    Gone(String),
+    Back(String),
+}
+
+impl Notice {
+    fn text(&self) -> String {
+        match self {
+            Notice::Gone(label) => format!("{label} not connected; using the system default"),
+            Notice::Back(label) => format!("Using {label} again"),
+        }
+    }
+}
+
+/// What a selected row of a device list means.
+#[derive(Debug, PartialEq)]
+enum Choice {
+    Default,
+    Device(DeviceSetting),
+    /// The stored device that is not connected, or no row.
+    Keep,
+}
+
+pub fn setting(audio: &AudioSettings, kind: DeviceKind) -> Option<&DeviceSetting> {
+    match kind {
+        DeviceKind::Input => audio.input_device.as_ref(),
+        DeviceKind::Output => audio.output_device.as_ref(),
+    }
+}
+
+fn setting_mut(audio: &mut AudioSettings, kind: DeviceKind) -> &mut Option<DeviceSetting> {
+    match kind {
+        DeviceKind::Input => &mut audio.input_device,
+        DeviceKind::Output => &mut audio.output_device,
+    }
+}
+
+/// The node a stream of `kind` connects to: the stored device if it is
+/// present, else none, which is the system default.
+pub fn effective_target(
+    kind: DeviceKind,
+    setting: Option<&DeviceSetting>,
+    devices: &[AudioDevice],
+) -> Option<String> {
+    let setting = setting?;
+    resolve(kind, &setting.node, setting.device.as_deref(), devices).map(|d| d.node_name.clone())
+}
+
+/// The row labels of the device list of `kind` and the row to select:
+/// "System default", the devices, and the stored device if it is missing.
+pub fn device_rows(
+    kind: DeviceKind,
+    setting: Option<&DeviceSetting>,
+    last_label: Option<&str>,
+    devices: &[AudioDevice],
+) -> (Vec<String>, usize) {
+    let offered: Vec<&AudioDevice> = devices.iter().filter(|d| d.kind == kind).collect();
+    let mut rows = vec!["System default".to_string()];
+    rows.extend(offered.iter().map(|d| d.label.clone()));
+    let Some(setting) = setting else {
+        return (rows, 0);
+    };
+    match resolve(kind, &setting.node, setting.device.as_deref(), devices) {
+        Some(found) => {
+            let index = offered.iter().position(|d| std::ptr::eq(*d, found));
+            (rows, index.map_or(0, |i| i + 1))
+        }
+        None => {
+            let name = last_label.unwrap_or(&setting.node);
+            rows.push(format!("{name} (not connected)"));
+            let index = rows.len() - 1;
+            (rows, index)
+        }
+    }
+}
+
+/// Maps a row index of [`device_rows`] back to what it stands for.
+fn choice_at(kind: DeviceKind, index: usize, devices: &[AudioDevice]) -> Choice {
+    if index == 0 {
+        return Choice::Default;
+    }
+    match devices.iter().filter(|d| d.kind == kind).nth(index - 1) {
+        Some(device) => Choice::Device(DeviceSetting {
+            node: device.node_name.clone(),
+            device: device.device_name.clone(),
+        }),
+        None => Choice::Keep,
+    }
+}
+
+impl App {
+    /// Starts watching PipeWire. Without it, only "System default" is offered.
+    pub(super) fn start_devices(self: &Rc<Self>) {
+        let (tx, rx) = async_channel::unbounded();
+        match DeviceMonitor::start(move |list| {
+            let _ = tx.try_send(list);
+        }) {
+            Ok(monitor) => *self.devices.monitor.borrow_mut() = Some(monitor),
+            Err(err) => {
+                tracing::warn!("cannot watch audio devices: {err}");
+                return;
+            }
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(list) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                *app.devices.list.borrow_mut() = list;
+                app.devices.received.set(true);
+                app.poll_devices();
+                app.refresh_device_rows();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
+            Some(app) => {
+                app.poll_devices();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+    }
+
+    /// Where a new engine connects its streams; a stored device that is
+    /// missing right now gives the system default.
+    pub(super) fn device_targets(&self) -> StreamTargets {
+        let config = self.config.borrow();
+        let list = self.devices.list.borrow();
+        let target = |kind| effective_target(kind, setting(&config.audio, kind), &list);
+        let targets = StreamTargets {
+            input: target(DeviceKind::Input),
+            output: target(DeviceKind::Output),
+        };
+        self.devices.input.borrow_mut().applied = targets.input.clone();
+        self.devices.output.borrow_mut().applied = targets.output.clone();
+        targets
+    }
+
+    /// The name of the device of `kind` for messages.
+    pub(super) fn device_label(&self, kind: DeviceKind) -> String {
+        if let Some(label) = self.devices.watch(kind).borrow().label.clone() {
+            return label;
+        }
+        setting(&self.config.borrow().audio, kind)
+            .map(|s| s.node.clone())
+            .unwrap_or_else(|| "the chosen device".to_string())
+    }
+
+    fn poll_devices(&self) {
+        if !self.devices.received.get() {
+            return;
+        }
+        let now = Instant::now();
+        for kind in KINDS {
+            self.poll_device(kind, now);
+        }
+    }
+
+    /// Feeds the presence of the stored device of `kind` and moves the
+    /// stream once a change has settled.
+    fn poll_device(&self, kind: DeviceKind, now: Instant) {
+        let Some(stored) = setting(&self.config.borrow().audio, kind).cloned() else {
+            return;
+        };
+        let list = self.devices.list.borrow();
+        let found = resolve(kind, &stored.node, stored.device.as_deref(), &list);
+        let mut watch = self.devices.watch(kind).borrow_mut();
+        let notice = watch.update(found, &stored.node, now);
+        let wanted = watch.wanted(found);
+        let conn = self.conn.borrow();
+        let Some(engine) = conn.as_ref().and_then(|c| c.engine.as_ref()) else {
+            return;
+        };
+        if let Some(target) = wanted
+            && target != watch.applied
+        {
+            engine.set_target(kind, target.clone());
+            watch.applied = target;
+        }
+        if let Some(notice) = notice {
+            self.toast(&notice.text());
+        }
+    }
+
+    /// Stores a choice from Preferences and applies it to a running session.
+    fn choose_device(self: &Rc<Self>, kind: DeviceKind, choice: Option<DeviceSetting>) {
+        *setting_mut(&mut self.config.borrow_mut().audio, kind) = choice.clone();
+        self.save_config_later();
+        let list = self.devices.list.borrow();
+        let found = choice
+            .as_ref()
+            .and_then(|s| resolve(kind, &s.node, s.device.as_deref(), &list));
+        let target = found.map(|d| d.node_name.clone());
+        let mut watch = self.devices.watch(kind).borrow_mut();
+        watch.reset(found);
+        if let Some(engine) = self.conn.borrow().as_ref().and_then(|c| c.engine.as_ref()) {
+            engine.set_target(kind, target.clone());
+            watch.applied = target;
+        }
+    }
+
+    /// A combo row listing the devices of `kind`, kept up to date while it
+    /// exists.
+    pub(super) fn device_row(self: &Rc<Self>, kind: DeviceKind) -> adw::ComboRow {
+        let row = adw::ComboRow::builder()
+            .title(match kind {
+                DeviceKind::Input => "Microphone",
+                DeviceKind::Output => "Output",
+            })
+            .build();
+        self.fill_device_row(&row, kind);
+        let weak = Rc::downgrade(self);
+        row.connect_selected_notify(move |row| {
+            let Some(app) = weak.upgrade() else { return };
+            if app.devices.updating.get() {
+                return;
+            }
+            let choice = choice_at(kind, row.selected() as usize, &app.devices.list.borrow());
+            match choice {
+                Choice::Default => app.choose_device(kind, None),
+                Choice::Device(setting) => app.choose_device(kind, Some(setting)),
+                Choice::Keep => return,
+            }
+            // Not from within the row's own signal: the rebuild swaps its model.
+            let weak = Rc::downgrade(&app);
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.refresh_device_rows();
+                }
+            });
+        });
+        self.devices.rows.borrow_mut().push((kind, row.downgrade()));
+        row
+    }
+
+    fn fill_device_row(&self, row: &adw::ComboRow, kind: DeviceKind) {
+        let (labels, selected) = {
+            let config = self.config.borrow();
+            let watch = self.devices.watch(kind).borrow();
+            device_rows(
+                kind,
+                setting(&config.audio, kind),
+                watch.label.as_deref(),
+                &self.devices.list.borrow(),
+            )
+        };
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.devices.updating.set(true);
+        row.set_model(Some(&gtk::StringList::new(&labels)));
+        row.set_selected(selected as u32);
+        self.devices.updating.set(false);
+    }
+
+    fn refresh_device_rows(&self) {
+        let rows: Vec<(DeviceKind, adw::ComboRow)> = {
+            let mut rows = self.devices.rows.borrow_mut();
+            rows.retain(|(_, row)| row.upgrade().is_some());
+            rows.iter()
+                .filter_map(|(kind, row)| Some((*kind, row.upgrade()?)))
+                .collect()
+        };
+        for (kind, row) in rows {
+            self.fill_device_row(&row, kind);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brabbel_audio::devices::DEBOUNCE;
+
+    fn dev(kind: DeviceKind, node: &str, device: Option<&str>, label: &str) -> AudioDevice {
+        AudioDevice {
+            kind,
+            node_name: node.into(),
+            device_name: device.map(Into::into),
+            label: label.into(),
+        }
+    }
+
+    fn setting(node: &str, device: Option<&str>) -> DeviceSetting {
+        DeviceSetting {
+            node: node.into(),
+            device: device.map(Into::into),
+        }
+    }
+
+    fn list() -> Vec<AudioDevice> {
+        vec![
+            dev(DeviceKind::Input, "mic.a", Some("card.a"), "Mic A"),
+            dev(DeviceKind::Input, "mic.b", None, "Mic B"),
+            dev(DeviceKind::Output, "out.a", Some("card.a"), "Speakers"),
+        ]
+    }
+
+    #[test]
+    fn missing_choice_resolves_to_default() {
+        let stored = setting("mic.gone", Some("card.gone"));
+        assert_eq!(
+            effective_target(DeviceKind::Input, Some(&stored), &list()),
+            None
+        );
+        assert_eq!(effective_target(DeviceKind::Input, None, &list()), None);
+        let present = setting("mic.b", None);
+        assert_eq!(
+            effective_target(DeviceKind::Input, Some(&present), &list()).as_deref(),
+            Some("mic.b")
+        );
+        // A renamed node is found by its device.
+        let renamed = setting("out.old", Some("card.a"));
+        assert_eq!(
+            effective_target(DeviceKind::Output, Some(&renamed), &list()).as_deref(),
+            Some("out.a")
+        );
+    }
+
+    #[test]
+    fn rows_list_default_first_and_missing_entry() {
+        let (rows, selected) = device_rows(DeviceKind::Input, None, None, &list());
+        assert_eq!(rows, ["System default", "Mic A", "Mic B"]);
+        assert_eq!(selected, 0);
+
+        let chosen = setting("mic.b", None);
+        let (rows, selected) = device_rows(DeviceKind::Input, Some(&chosen), None, &list());
+        assert_eq!(rows, ["System default", "Mic A", "Mic B"]);
+        assert_eq!(selected, 2);
+
+        let gone = setting("mic.gone", None);
+        let (rows, selected) =
+            device_rows(DeviceKind::Input, Some(&gone), Some("Headset"), &list());
+        assert_eq!(
+            rows,
+            [
+                "System default",
+                "Mic A",
+                "Mic B",
+                "Headset (not connected)"
+            ]
+        );
+        assert_eq!(selected, 3);
+        let (rows, selected) = device_rows(DeviceKind::Output, Some(&gone), None, &[]);
+        assert_eq!(rows, ["System default", "mic.gone (not connected)"]);
+        assert_eq!(selected, 1);
+    }
+
+    #[test]
+    fn rows_map_back_to_choices() {
+        let list = list();
+        assert_eq!(choice_at(DeviceKind::Input, 0, &list), Choice::Default);
+        assert_eq!(
+            choice_at(DeviceKind::Input, 2, &list),
+            Choice::Device(setting("mic.b", None))
+        );
+        assert_eq!(
+            choice_at(DeviceKind::Output, 1, &list),
+            Choice::Device(setting("out.a", Some("card.a")))
+        );
+        // The "(not connected)" row, or no selection.
+        assert_eq!(choice_at(DeviceKind::Output, 2, &list), Choice::Keep);
+        assert_eq!(
+            choice_at(
+                DeviceKind::Output,
+                gtk::INVALID_LIST_POSITION as usize,
+                &list
+            ),
+            Choice::Keep
+        );
+    }
+
+    #[test]
+    fn settled_changes_give_one_notice_each() {
+        let list = list();
+        let stored = setting("mic.a", None);
+        let found = |devices: &[AudioDevice]| {
+            resolve(DeviceKind::Input, &stored.node, None, devices).cloned()
+        };
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        assert_eq!(watch.update(found(&list).as_ref(), "mic.a", t0), None);
+        assert_eq!(
+            watch.wanted(found(&list).as_ref()),
+            Some(Some("mic.a".into()))
+        );
+
+        // Gone briefly: no notice, and the stream is left alone.
+        assert_eq!(
+            watch.update(None, "mic.a", t0 + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(watch.wanted(None), None);
+        let back = t0 + Duration::from_millis(1500);
+        assert_eq!(watch.update(found(&list).as_ref(), "mic.a", back), None);
+
+        // Gone for good: falls back to the default with the last label.
+        let gone = t0 + Duration::from_secs(5);
+        assert_eq!(watch.update(None, "mic.a", gone), None);
+        assert_eq!(
+            watch.update(None, "mic.a", gone + DEBOUNCE),
+            Some(Notice::Gone("Mic A".into()))
+        );
+        assert_eq!(watch.wanted(None), Some(None));
+        assert_eq!(watch.update(None, "mic.a", gone + DEBOUNCE * 2), None);
+
+        let again = gone + DEBOUNCE * 3;
+        assert_eq!(watch.update(found(&list).as_ref(), "mic.a", again), None);
+        assert_eq!(watch.wanted(found(&list).as_ref()), Some(None));
+        assert_eq!(
+            watch.update(found(&list).as_ref(), "mic.a", again + DEBOUNCE),
+            Some(Notice::Back("Mic A".into()))
+        );
+        assert_eq!(
+            watch.wanted(found(&list).as_ref()),
+            Some(Some("mic.a".into()))
+        );
+    }
+
+    #[test]
+    fn notices_name_the_node_without_a_label() {
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        watch.reset(None);
+        assert_eq!(watch.update(None, "mic.x", t0), None);
+        let mic = dev(DeviceKind::Input, "mic.x", None, "Mic X");
+        assert_eq!(watch.update(Some(&mic), "mic.x", t0), None);
+        assert_eq!(
+            watch.update(Some(&mic), "mic.x", t0 + DEBOUNCE),
+            Some(Notice::Back("Mic X".into()))
+        );
+        let mut fresh = Watch::default();
+        fresh.reset(Some(&mic));
+        fresh.label = None;
+        fresh.update(None, "mic.x", t0);
+        assert_eq!(
+            fresh.update(None, "mic.x", t0 + DEBOUNCE),
+            Some(Notice::Gone("mic.x".into()))
+        );
+        assert_eq!(
+            Notice::Gone("Headset".into()).text(),
+            "Headset not connected; using the system default"
+        );
+        assert_eq!(Notice::Back("Headset".into()).text(), "Using Headset again");
+    }
+}
