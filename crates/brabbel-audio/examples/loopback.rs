@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use brabbel_audio::{AudioControls, AudioEngine};
+use brabbel_audio::{AudioControls, AudioEngine, StreamTargets};
 use brabbel_session::{ConnectConfig, Event, SessionError};
 
 fn main() {
@@ -37,8 +37,13 @@ fn main() {
         controls.set_threshold_db(db);
         controls.set_noise_suppression(false);
     }
-    let engine = AudioEngine::start(session.handle.clone(), session.audio.clone(), controls)
-        .expect("audio engine");
+    let engine = AudioEngine::start(
+        session.handle.clone(),
+        session.audio.clone(),
+        controls,
+        StreamTargets::default(),
+    )
+    .expect("audio engine");
     println!("talk now, you should hear yourself");
 
     let end = Instant::now() + Duration::from_secs(seconds);

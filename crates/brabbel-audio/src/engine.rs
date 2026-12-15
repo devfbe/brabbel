@@ -10,7 +10,8 @@ use brabbel_session::{IncomingAudio, SessionHandle};
 use pipewire as pw;
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::backend::{self, BackendParts, BackendStats};
+use crate::backend::{self, BackendCommand, BackendParts, BackendStats, StreamTargets};
+use crate::devices::DeviceKind;
 use crate::{
     CapturePipeline, CaptureSettings, FRAME, Mixer, SAMPLE_RATE, TalkingChange, TransmitMode,
 };
@@ -178,6 +179,8 @@ impl AudioMeter {
 pub enum AudioEvent {
     Talking(TalkingChange),
     Transmitting(bool),
+    /// A stream could not connect to its chosen device and uses the default.
+    TargetFailed(DeviceKind),
 }
 
 /// Running audio for one session. Dropping it stops all audio threads.
@@ -186,7 +189,7 @@ pub struct AudioEngine {
     pub meter: Arc<AudioMeter>,
     pub events: crossbeam_channel::Receiver<AudioEvent>,
     stop: Arc<AtomicBool>,
-    quit_pipewire: pw::channel::Sender<()>,
+    pipewire_commands: pw::channel::Sender<BackendCommand>,
     worker: Option<JoinHandle<()>>,
     pipewire: Option<JoinHandle<()>>,
 }
@@ -196,23 +199,28 @@ impl AudioEngine {
         session: SessionHandle,
         incoming: crossbeam_channel::Receiver<IncomingAudio>,
         controls: Arc<AudioControls>,
+        targets: StreamTargets,
     ) -> Result<Self, AudioError> {
         let (capture_tx, capture_rx) = RingBuffer::new(CAPTURE_CAPACITY);
         let (playback_tx, playback_rx) = RingBuffer::new(PLAYBACK_CAPACITY);
         let stats = Arc::new(BackendStats::default());
-        let (quit_tx, quit_rx) = pw::channel::channel();
+        let (command_tx, command_rx) = pw::channel::channel();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
 
         let pipewire = std::thread::Builder::new()
             .name("brabbel-pipewire".into())
             .spawn({
                 let stats = stats.clone();
+                let events = event_tx.clone();
                 move || {
                     backend::run(BackendParts {
                         capture: capture_tx,
                         playback: playback_rx,
                         stats,
-                        quit: quit_rx,
+                        targets,
+                        commands: command_rx,
+                        events,
                         ready: ready_tx,
                     })
                 }
@@ -226,7 +234,6 @@ impl AudioEngine {
         let pipeline = CapturePipeline::new()?;
         let meter = Arc::new(AudioMeter::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let worker = Worker {
             pipeline,
             mixer: Mixer::new(),
@@ -254,17 +261,25 @@ impl AudioEngine {
             meter,
             events: event_rx,
             stop,
-            quit_pipewire: quit_tx,
+            pipewire_commands: command_tx,
             worker: Some(worker),
             pipewire: Some(pipewire),
         })
+    }
+
+    /// Reconnects the stream of `kind` to the node with this `node.name`, or
+    /// to the default device for `None`. The other stream keeps running.
+    pub fn set_target(&self, kind: DeviceKind, node: Option<String>) {
+        let _ = self
+            .pipewire_commands
+            .send(BackendCommand::Retarget(kind, node));
     }
 }
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = self.quit_pipewire.send(());
+        let _ = self.pipewire_commands.send(BackendCommand::Quit);
         for handle in [self.worker.take(), self.pipewire.take()]
             .into_iter()
             .flatten()

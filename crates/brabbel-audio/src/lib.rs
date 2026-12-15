@@ -14,6 +14,7 @@ mod engine;
 mod playback;
 
 pub use agc::{AGC_TARGET_DB, Agc};
+pub use backend::StreamTargets;
 pub use capture::{CapturePipeline, CaptureSettings, FrameResult, TransmitMode};
 pub use engine::{AudioControls, AudioEngine, AudioError, AudioEvent, AudioMeter};
 pub use playback::{Mixer, TalkingChange};

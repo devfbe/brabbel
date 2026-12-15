@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, TransmitMode};
+use brabbel_audio::{AudioControls, AudioEngine, AudioEvent, StreamTargets, TransmitMode};
 use brabbel_session::{
     Command, ConnectConfig, Event, Identity, IncomingAudio, RejectType, ServerModel, SessionError,
     SessionHandle, TextTarget,
@@ -571,6 +571,7 @@ impl App {
             conn.handle.clone(),
             conn.audio_in.clone(),
             self.controls.clone(),
+            StreamTargets::default(),
         ) {
             Ok(engine) => conn.engine = Some(engine),
             Err(err) => {
@@ -1090,6 +1091,10 @@ impl App {
                     AudioEvent::Transmitting(on) => {
                         self.session.set_transmitting(on);
                         (conn.own, on)
+                    }
+                    AudioEvent::TargetFailed(kind) => {
+                        tracing::warn!("{kind:?} device unavailable, using the default");
+                        continue;
                     }
                 };
                 let Some(session) = session else { continue };
