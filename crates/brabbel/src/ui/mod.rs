@@ -427,6 +427,8 @@ impl App {
                 if let Some(user) = conn.model.remove_user(session) {
                     conn.talking.remove(&session);
                     conn.comment_requests.remove(&session);
+                    self.user_prefs.borrow_mut().forget_session(session);
+                    self.controls.set_user_gain(session, 1.0);
                     if self.session.is_user_card_open(session) {
                         self.session.close_user_card();
                     }
@@ -787,12 +789,18 @@ impl App {
         };
         let Some(user) = user else { return };
         self.controls.set_user_gain(session, effective_gain(&prefs));
+        let indicator =
+            |p: &UserPrefs| ((p.volume * 100.0).round() as i32, p.muted, p.hide_messages);
+        let before = indicator(&self.user_prefs.borrow().get(&user));
+        let changed = before != indicator(&prefs);
         let persisted = self.user_prefs.borrow_mut().set(&user, prefs);
         if let Some((hash, prefs)) = persisted {
             self.config.borrow_mut().set_user_prefs(&hash, prefs);
             self.save_config_later();
         }
-        self.mark_tree_dirty();
+        if changed {
+            self.mark_tree_dirty();
+        }
     }
 
     // Session view actions

@@ -43,6 +43,12 @@ impl UserPrefsBook {
         Some((hash.clone(), prefs))
     }
 
+    /// Forgets the session-only settings of a session id, which the server
+    /// may hand to another user later.
+    pub fn forget_session(&mut self, session: u32) {
+        self.session_only.remove(&session);
+    }
+
     /// Forgets the settings of users without a certificate.
     pub fn clear_session(&mut self) {
         self.session_only.clear();
@@ -101,6 +107,14 @@ mod tests {
         assert_eq!(book.get(&user(2, "bob", None)), UserPrefs::default());
         book.clear_session();
         assert_eq!(book.get(&user(1, "bob", None)), UserPrefs::default());
+    }
+
+    #[test]
+    fn forgotten_session_does_not_leak_to_a_reused_id() {
+        let mut book = UserPrefsBook::new(&BTreeMap::new());
+        book.set(&user(5, "bob", None), muted());
+        book.forget_session(5);
+        assert_eq!(book.get(&user(5, "eve", None)), UserPrefs::default());
     }
 
     #[test]
