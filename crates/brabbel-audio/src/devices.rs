@@ -1,9 +1,19 @@
 //! Audio device model: which PipeWire nodes are offered, how a stored choice
-//! finds its node again, and how presence changes are debounced.
+//! finds its node again, and how presence changes are debounced, plus
+//! [`DeviceMonitor`], which watches PipeWire for those nodes.
 //!
-//! Pure logic without PipeWire, so it can be tested directly.
+//! Everything but the monitor thread is pure logic, so it can be tested
+//! directly.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use pipewire as pw;
+
+use crate::AudioError;
 
 /// How long a change in presence must hold before it is acted on.
 pub const DEBOUNCE: Duration = Duration::from_secs(2);
@@ -91,6 +101,196 @@ impl Debounce {
             None
         }
     }
+}
+
+/// Offered nodes and the device names they may refer to, by global id.
+#[derive(Default)]
+struct DeviceTable {
+    nodes: HashMap<u32, (AudioDevice, Option<u32>)>,
+    device_names: HashMap<u32, String>,
+}
+
+impl DeviceTable {
+    fn add_node(&mut self, id: u32, props: &dyn Fn(&str) -> Option<String>) {
+        if let Some(device) = classify(props) {
+            let device_id = props("device.id").and_then(|v| v.parse().ok());
+            self.nodes.insert(id, (device, device_id));
+        }
+    }
+
+    fn add_device(&mut self, id: u32, props: &dyn Fn(&str) -> Option<String>) {
+        if let Some(name) = props("device.name") {
+            self.device_names.insert(id, name);
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        self.nodes.remove(&id);
+        self.device_names.remove(&id);
+    }
+
+    /// Inputs first, then by label, then by `node.name`. Nodes usually carry
+    /// only `device.id`, so `device.name` comes from that Device if needed.
+    fn list(&self) -> Vec<AudioDevice> {
+        let mut list: Vec<AudioDevice> = self
+            .nodes
+            .values()
+            .map(|(device, device_id)| {
+                let mut device = device.clone();
+                if device.device_name.is_none() {
+                    device.device_name =
+                        device_id.and_then(|id| self.device_names.get(&id).cloned());
+                }
+                device
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            (a.kind != DeviceKind::Input)
+                .cmp(&(b.kind != DeviceKind::Input))
+                .then_with(|| a.label.cmp(&b.label))
+                .then_with(|| a.node_name.cmp(&b.node_name))
+        });
+        list
+    }
+}
+
+struct MonitorState<F> {
+    table: DeviceTable,
+    synced: bool,
+    reported: Option<Vec<AudioDevice>>,
+    on_change: F,
+}
+
+impl<F: Fn(Vec<AudioDevice>)> MonitorState<F> {
+    fn report(&mut self) {
+        if !self.synced {
+            return;
+        }
+        let list = self.table.list();
+        if self.reported.as_ref() != Some(&list) {
+            self.reported = Some(list.clone());
+            (self.on_change)(list);
+        }
+    }
+}
+
+/// Watches PipeWire for offered input and output devices. Dropping it stops
+/// the thread.
+pub struct DeviceMonitor {
+    quit: pw::channel::Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DeviceMonitor {
+    /// Calls `on_change` on the monitor thread with the full sorted list: once
+    /// when the initial registry contents are known, then after each change.
+    pub fn start(
+        on_change: impl Fn(Vec<AudioDevice>) + Send + 'static,
+    ) -> Result<DeviceMonitor, AudioError> {
+        let (quit_tx, quit_rx) = pw::channel::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("brabbel-devices".into())
+            .spawn(move || {
+                if let Err(err) = run_monitor(quit_rx, &ready_tx, on_change) {
+                    let _ = ready_tx.send(Err(err.to_string()));
+                }
+            })?;
+        let err = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {
+                return Ok(DeviceMonitor {
+                    quit: quit_tx,
+                    thread: Some(thread),
+                });
+            }
+            Ok(Err(err)) => err,
+            Err(_) => "no response from PipeWire".into(),
+        };
+        // The thread may still be stuck connecting; don't wait for it.
+        let _ = quit_tx.send(());
+        Err(AudioError::PipeWire(err))
+    }
+}
+
+impl Drop for DeviceMonitor {
+    fn drop(&mut self) {
+        let _ = self.quit.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_monitor<F: Fn(Vec<AudioDevice>) + 'static>(
+    quit: pw::channel::Receiver<()>,
+    ready: &std::sync::mpsc::Sender<Result<(), String>>,
+    on_change: F,
+) -> Result<(), pw::Error> {
+    pw::init();
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_rc(None)?;
+    let registry = core.get_registry_rc()?;
+
+    let _quit = quit.attach(mainloop.loop_(), {
+        let mainloop = mainloop.clone();
+        move |()| mainloop.quit()
+    });
+
+    let state = Rc::new(RefCell::new(MonitorState {
+        table: DeviceTable::default(),
+        synced: false,
+        reported: None,
+        on_change,
+    }));
+    let _registry_listener = registry
+        .add_listener_local()
+        .global({
+            let state = state.clone();
+            move |global| {
+                let Some(props) = global.props else {
+                    return;
+                };
+                let get = |key: &str| props.get(key).map(str::to_owned);
+                let mut state = state.borrow_mut();
+                match global.type_ {
+                    pw::types::ObjectType::Node => state.table.add_node(global.id, &get),
+                    pw::types::ObjectType::Device => state.table.add_device(global.id, &get),
+                    _ => return,
+                }
+                state.report();
+            }
+        })
+        .global_remove({
+            let state = state.clone();
+            move |id| {
+                let mut state = state.borrow_mut();
+                state.table.remove(id);
+                state.report();
+            }
+        })
+        .register();
+
+    // The first report waits for this roundtrip, so it holds every global
+    // that existed at start.
+    let pending = core.sync(0)?;
+    let _core_listener = core
+        .add_listener_local()
+        .done({
+            let state = state.clone();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE && seq == pending {
+                    let mut state = state.borrow_mut();
+                    state.synced = true;
+                    state.report();
+                }
+            }
+        })
+        .register();
+
+    let _ = ready.send(Ok(()));
+    mainloop.run();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,5 +433,117 @@ mod tests {
         assert_eq!(d.update(false, t0 + DEBOUNCE * 2), None);
         assert_eq!(d.update(true, t0 + DEBOUNCE * 2), None);
         assert_eq!(d.update(true, t0 + DEBOUNCE * 3), Some(true));
+    }
+
+    fn props<'a>(m: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            m.iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn table_sorts_inputs_first_then_label_then_node() {
+        let mut t = DeviceTable::default();
+        t.add_node(
+            1,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "s"),
+                ("node.description", "A"),
+            ]),
+        );
+        t.add_node(
+            2,
+            &props(&[
+                ("media.class", "Audio/Source"),
+                ("node.name", "z"),
+                ("node.description", "B"),
+            ]),
+        );
+        t.add_node(
+            3,
+            &props(&[
+                ("media.class", "Audio/Source"),
+                ("node.name", "y"),
+                ("node.description", "B"),
+            ]),
+        );
+        t.add_node(
+            4,
+            &props(&[
+                ("media.class", "Audio/Source"),
+                ("node.name", "x"),
+                ("node.description", "C"),
+            ]),
+        );
+        t.add_node(
+            5,
+            &props(&[("media.class", "Stream/Output/Audio"), ("node.name", "app")]),
+        );
+        let names: Vec<_> = t.list().into_iter().map(|d| d.node_name).collect();
+        assert_eq!(names, ["y", "z", "x", "s"]);
+    }
+
+    #[test]
+    fn table_takes_device_name_from_device_in_any_order() {
+        let mut t = DeviceTable::default();
+        t.add_node(
+            10,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "bluez_output.AA.1"),
+                ("device.id", "7"),
+            ]),
+        );
+        assert_eq!(t.list()[0].device_name, None);
+        t.add_device(7, &props(&[("device.name", "bluez_card.AA")]));
+        assert_eq!(t.list()[0].device_name.as_deref(), Some("bluez_card.AA"));
+        t.add_device(8, &props(&[("device.name", "alsa_card.x")]));
+        t.add_node(
+            11,
+            &props(&[
+                ("media.class", "Audio/Source"),
+                ("node.name", "mic"),
+                ("device.id", "8"),
+            ]),
+        );
+        assert_eq!(t.list()[0].device_name.as_deref(), Some("alsa_card.x"));
+    }
+
+    #[test]
+    fn table_prefers_device_name_on_node() {
+        let mut t = DeviceTable::default();
+        t.add_device(7, &props(&[("device.name", "from_device")]));
+        t.add_node(
+            10,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "n"),
+                ("device.name", "from_node"),
+                ("device.id", "7"),
+            ]),
+        );
+        assert_eq!(t.list()[0].device_name.as_deref(), Some("from_node"));
+    }
+
+    #[test]
+    fn table_remove_drops_nodes_and_devices() {
+        let mut t = DeviceTable::default();
+        t.add_device(7, &props(&[("device.name", "card")]));
+        t.add_node(
+            10,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "n"),
+                ("device.id", "7"),
+            ]),
+        );
+        t.remove(7);
+        assert_eq!(t.list()[0].device_name, None);
+        t.remove(10);
+        assert!(t.list().is_empty());
+        t.remove(99);
     }
 }
