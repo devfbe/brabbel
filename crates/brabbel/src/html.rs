@@ -32,7 +32,7 @@ pub fn to_plain_text(html: &str) -> String {
             }
             '&' => {
                 let rest = &html[i..];
-                match rest.find(';').filter(|&e| e <= 10) {
+                match rest.bytes().take(11).position(|b| b == b';') {
                     Some(e) => {
                         let entity = &rest[1..e];
                         match decode_entity(entity) {
@@ -76,6 +76,12 @@ fn decode_entity(entity: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::to_plain_text;
+
+    #[test]
+    fn long_ampersand_runs_stay_linear() {
+        let html = "&".repeat(200_000);
+        assert_eq!(to_plain_text(&html).len(), 200_000);
+    }
 
     #[test]
     fn strips_tags_and_decodes_entities() {
