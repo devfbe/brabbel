@@ -6,11 +6,13 @@
 //! and can be tested without PipeWire; [`AudioEngine`] wires them to
 //! PipeWire streams and to a session.
 
+mod agc;
 mod backend;
 mod capture;
 mod engine;
 mod playback;
 
+pub use agc::{AGC_TARGET_DB, Agc};
 pub use capture::{CapturePipeline, CaptureSettings, FrameResult, TransmitMode};
 pub use engine::{AudioControls, AudioEngine, AudioError, AudioEvent, AudioMeter};
 pub use playback::{Mixer, TalkingChange};
