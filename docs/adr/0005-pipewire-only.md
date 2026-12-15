@@ -54,6 +54,6 @@ brabbel reconnects after a PipeWire restart, such as
 `systemctl --user restart pipewire`. It notices the lost connection by the
 core error a vanished daemon gives. The device watcher tries again every
 second and then reports the devices afresh. During a session the audio
-engine is replaced by a new one, tried about every 2 s; mute, deafen and the
-per-user volumes carry over. If audio is not back after about 10 s, brabbel
-says "Audio unavailable" once and keeps trying.
+engine is replaced by a new one, tried after about 1 s and then about every
+2 s; mute, deafen and the per-user volumes carry over. If audio is not back
+after about 10 s, brabbel says "Audio unavailable" once and keeps trying.

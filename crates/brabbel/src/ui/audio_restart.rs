@@ -3,6 +3,9 @@
 
 use std::time::{Duration, Instant};
 
+/// The wait before the first attempt, since a restarting PipeWire takes a
+/// moment to come back.
+const FIRST_TRY: Duration = Duration::from_secs(1);
 /// The wait after a failed attempt.
 pub const RETRY: Duration = Duration::from_secs(2);
 /// How long audio may stay away before the user is told.
@@ -17,11 +20,11 @@ pub struct AudioRestart {
 }
 
 impl AudioRestart {
-    /// The first attempt is due at once.
+    /// For a connection lost at `now`.
     pub fn new(now: Instant) -> AudioRestart {
         AudioRestart {
             lost_at: now,
-            next: now,
+            next: now + FIRST_TRY,
             told: false,
         }
     }
@@ -45,14 +48,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tries_at_once_then_every_two_seconds() {
+    fn tries_after_a_second_then_every_two_seconds() {
         let t0 = Instant::now();
         let mut restart = AudioRestart::new(t0);
-        assert!(restart.due(t0));
-        assert!(!restart.failed(t0));
-        assert!(!restart.due(t0 + Duration::from_millis(1999)));
-        assert!(restart.due(t0 + RETRY));
-        let late = t0 + RETRY + Duration::from_millis(300);
+        assert!(!restart.due(t0));
+        assert!(!restart.due(t0 + Duration::from_millis(999)));
+        let first = t0 + Duration::from_secs(1);
+        assert!(restart.due(first));
+        assert!(!restart.failed(first));
+        assert!(!restart.due(first + RETRY - Duration::from_millis(1)));
+        assert!(restart.due(first + RETRY));
+        let late = first + RETRY + Duration::from_millis(300);
         assert!(!restart.failed(late));
         assert!(!restart.due(late + RETRY - Duration::from_millis(1)));
         assert!(restart.due(late + RETRY));
@@ -63,10 +69,11 @@ mod tests {
         let t0 = Instant::now();
         let mut restart = AudioRestart::new(t0);
         for attempt in 0..5 {
-            assert!(!restart.failed(t0 + RETRY * attempt), "attempt {attempt}");
+            let at = t0 + Duration::from_secs(1) + RETRY * attempt;
+            assert!(!restart.failed(at), "attempt {attempt}");
         }
-        assert!(restart.failed(t0 + Duration::from_secs(10)));
-        assert!(!restart.failed(t0 + Duration::from_secs(12)));
+        assert!(restart.failed(t0 + Duration::from_secs(11)));
+        assert!(!restart.failed(t0 + Duration::from_secs(13)));
         assert!(!restart.failed(t0 + Duration::from_secs(60)));
     }
 }
