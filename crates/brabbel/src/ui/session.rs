@@ -5,16 +5,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use brabbel_session::{Channel, ServerModel, TreeEntry, User};
+use brabbel_session::ServerModel;
 use gtk::glib;
 
+use super::channel_info::{self, ChannelCard, ChannelInfo};
 use super::chat::{ChatAction, ChatView};
 use super::push_to_talk::ShortcutState;
-use crate::store::AudioSettings;
+use super::tree::{self, TreeView};
+use super::tree_rows::{self, OnInfo, OnToggle, RowContext};
+use crate::store::{AudioSettings, ServerEntry, TreeFilter};
 use brabbel_session::TextTarget;
 
-/// Indentation per tree level in pixels.
-const INDENT: i32 = 18;
 /// Mapping from the sensitivity slider (dB) to the level bar (0..1).
 const METER_FLOOR_DB: f64 = -80.0;
 
@@ -37,6 +38,13 @@ pub enum SessionAction {
     /// The on-screen talk button was pressed or released.
     TalkPressed(bool),
     ConfigureShortcut,
+    /// The info card of a channel opened and needs its description.
+    RequestChannelBlob(u32),
+    SetTreeFilter(TreeFilter),
+    /// The page recorded a new expansion state; the tree needs a rebuild.
+    ToggleChannel(u32),
+    /// The page recorded an unfolded run; the tree needs a rebuild.
+    Unfold(u32),
     Disconnect,
 }
 
@@ -45,14 +53,25 @@ pub struct SessionPage {
     pub split: adw::OverlaySplitView,
     title: adw::WindowTitle,
     tree: gtk::ListBox,
+    all_channels: gtk::ToggleButton,
+    with_people: gtk::ToggleButton,
     pub chat: Rc<ChatView>,
     level: gtk::LevelBar,
     talk: gtk::Button,
     mute: gtk::ToggleButton,
     deaf: gtk::ToggleButton,
     audio: AudioSettingsView,
-    /// Status icons of user rows, for in-place talking updates.
-    user_icons: RefCell<HashMap<u32, gtk::Image>>,
+    /// Avatars of user rows, for in-place talking updates.
+    user_avatars: RefCell<HashMap<u32, gtk::Widget>>,
+    /// Manual expansion choices for this session, by channel id.
+    expanded: Rc<RefCell<HashMap<u32, bool>>>,
+    /// Runs of empty channels unfolded in this session.
+    unfolded: Rc<RefCell<HashSet<u32>>>,
+    /// Server host and port, for channel links.
+    address: Rc<RefCell<(String, u16)>>,
+    info_card: Rc<RefCell<Option<(u32, ChannelCard)>>>,
+    on_toggle: OnToggle,
+    on_info: OnInfo,
     /// Suppresses action callbacks while the page updates its own widgets.
     updating: Rc<std::cell::Cell<bool>>,
 }
@@ -79,6 +98,30 @@ impl SessionPage {
             .vexpand(true)
             .child(&tree)
             .build();
+        let all_channels = gtk::ToggleButton::builder()
+            .label("All")
+            .active(true)
+            .build();
+        let with_people = gtk::ToggleButton::builder()
+            .label("With people")
+            .group(&all_channels)
+            .build();
+        let filter = gtk::Box::builder()
+            .homogeneous(true)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(12)
+            .margin_end(12)
+            .css_classes(["linked"])
+            .build();
+        filter.append(&all_channels);
+        filter.append(&with_people);
+        // Also hosts the info cards, so they survive tree rebuilds.
+        let sidebar_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        sidebar_body.append(&filter);
+        sidebar_body.append(&tree_scroll);
 
         let level = gtk::LevelBar::builder()
             .min_value(0.0)
@@ -132,7 +175,7 @@ impl SessionPage {
 
         let sidebar = adw::ToolbarView::new();
         sidebar.add_top_bar(&sidebar_header);
-        sidebar.set_content(Some(&tree_scroll));
+        sidebar.set_content(Some(&sidebar_body));
         sidebar.add_bottom_bar(&voice_bar);
 
         // Content: chat.
@@ -181,18 +224,57 @@ impl SessionPage {
             .can_pop(false)
             .build();
 
+        let expanded = Rc::new(RefCell::new(HashMap::new()));
+        let on_toggle: OnToggle = {
+            let expanded = expanded.clone();
+            let action = on_action.clone();
+            Rc::new(move |id, open| {
+                expanded.borrow_mut().insert(id, open);
+                action(SessionAction::ToggleChannel(id));
+            })
+        };
+        let address = Rc::new(RefCell::new((String::new(), 0)));
+        let info_card: Rc<RefCell<Option<(u32, ChannelCard)>>> = Rc::new(RefCell::new(None));
+        let on_info: OnInfo = {
+            let (address, info_card) = (address.clone(), info_card.clone());
+            let action = on_action.clone();
+            Rc::new(move |id, mut info: ChannelInfo, button: &gtk::Button| {
+                let path: Vec<&str> = info.path.iter().map(String::as_str).collect();
+                let (host, port) = &*address.borrow();
+                info.link = channel_info::channel_link(host, *port, &path);
+                if let Some((_, old)) = info_card.borrow_mut().take() {
+                    old.close();
+                }
+                let join = action.clone();
+                let card = channel_info::show(&sidebar_body, info, move || {
+                    join(SessionAction::JoinChannel(id))
+                });
+                card.point_at(button);
+                *info_card.borrow_mut() = Some((id, card));
+                action(SessionAction::RequestChannelBlob(id));
+            })
+        };
+
         let this = Rc::new(Self {
             page,
             split: split.clone(),
             title,
             tree,
+            all_channels,
+            with_people,
             chat,
             level,
             talk,
             mute,
             deaf,
             audio,
-            user_icons: RefCell::new(HashMap::new()),
+            user_avatars: RefCell::new(HashMap::new()),
+            expanded,
+            unfolded: Rc::new(RefCell::new(HashSet::new())),
+            address,
+            info_card,
+            on_toggle,
+            on_info,
             updating,
         });
         this.connect_signals(on_action, &disconnect, &split);
@@ -210,8 +292,14 @@ impl SessionPage {
 
         let action = on_action.clone();
         let split_view = split.clone();
+        let unfolded = self.unfolded.clone();
         self.tree.connect_row_activated(move |_, row| {
             let name = row.widget_name();
+            if let Some(first) = name.strip_prefix("folded-").and_then(|id| id.parse().ok()) {
+                unfolded.borrow_mut().insert(first);
+                action(SessionAction::Unfold(first));
+                return;
+            }
             let action_for_row = if let Some(id) = name.strip_prefix("channel-") {
                 id.parse().ok().map(SessionAction::JoinChannel)
             } else {
@@ -224,6 +312,18 @@ impl SessionPage {
                 if split_view.is_collapsed() {
                     split_view.set_show_sidebar(false);
                 }
+            }
+        });
+
+        let action = on_action.clone();
+        let updating = self.updating.clone();
+        self.with_people.connect_toggled(move |button| {
+            if !updating.get() {
+                action(SessionAction::SetTreeFilter(if button.is_active() {
+                    TreeFilter::WithPeople
+                } else {
+                    TreeFilter::All
+                }));
             }
         });
 
@@ -297,14 +397,23 @@ impl SessionPage {
     }
 
     /// Resets the page for a new connection.
-    pub fn reset(&self, server_name: &str, audio: &AudioSettings) {
-        self.page.set_title(server_name);
-        self.title.set_title(server_name);
+    pub fn reset(&self, server: &ServerEntry, audio: &AudioSettings, filter: TreeFilter) {
+        self.page.set_title(&server.name);
+        self.title.set_title(&server.name);
         self.title.set_subtitle("Connecting…");
         self.chat.reset();
         self.tree.remove_all();
-        self.user_icons.borrow_mut().clear();
+        self.user_avatars.borrow_mut().clear();
+        self.expanded.borrow_mut().clear();
+        self.unfolded.borrow_mut().clear();
+        *self.address.borrow_mut() = (server.host.clone(), server.port);
+        if let Some((_, card)) = self.info_card.borrow_mut().take() {
+            card.close();
+        }
         self.updating.set(true);
+        self.with_people
+            .set_active(filter == TreeFilter::WithPeople);
+        self.all_channels.set_active(filter == TreeFilter::All);
         self.audio
             .threshold
             .set_value(f64::from(audio.threshold_db));
@@ -401,17 +510,33 @@ impl SessionPage {
     }
 
     pub fn set_talking(&self, session: u32, talking: bool) {
-        if let Some(icon) = self.user_icons.borrow().get(&session) {
+        if let Some(avatar) = self.user_avatars.borrow().get(&session) {
             if talking {
-                icon.add_css_class("talking");
+                avatar.add_css_class("talking");
             } else {
-                icon.remove_css_class("talking");
+                avatar.remove_css_class("talking");
             }
         }
     }
 
+    /// Refreshes the open info card of channel `id` with its description.
+    pub fn update_channel_info(&self, id: u32, description: &str) {
+        if let Some((open, card)) = self.info_card.borrow().as_ref()
+            && *open == id
+            && card.is_open()
+        {
+            card.set_description(description);
+        }
+    }
+
     /// Rebuilds the channel tree.
-    pub fn rebuild_tree(&self, model: &ServerModel, own: Option<u32>, talking: &HashSet<u32>) {
+    pub fn rebuild_tree(
+        &self,
+        model: &ServerModel,
+        own: Option<u32>,
+        talking: &HashSet<u32>,
+        filter: TreeFilter,
+    ) {
         let scroll = self
             .tree
             .parent()
@@ -419,23 +544,35 @@ impl SessionPage {
             .and_downcast::<gtk::ScrolledWindow>()
             .map(|s| s.vadjustment().value());
 
+        let rows = tree::layout(
+            model,
+            &TreeView {
+                filter,
+                own,
+                expanded: &self.expanded.borrow(),
+                unfolded: &self.unfolded.borrow(),
+            },
+        );
+        let ctx = RowContext {
+            model,
+            own,
+            talking,
+            on_toggle: &self.on_toggle,
+            on_info: &self.on_info,
+        };
         self.tree.remove_all();
-        let mut icons = self.user_icons.borrow_mut();
-        icons.clear();
-        for entry in model.tree() {
-            match entry {
-                TreeEntry::Channel {
-                    channel,
-                    depth,
-                    user_count,
-                } => self.add_channel(channel, depth, user_count),
-                TreeEntry::User { user, depth } => {
-                    let icon = self.add_user(user, depth, own, talking);
-                    icons.insert(user.session, icon);
-                }
+        let mut avatars = self.user_avatars.borrow_mut();
+        avatars.clear();
+        for row in &rows {
+            let Some((widget, avatar)) = tree_rows::row_widget(row, &ctx) else {
+                continue;
+            };
+            if let (tree::Row::User { session, .. }, Some(avatar)) = (row, avatar) {
+                avatars.insert(*session, avatar);
             }
+            self.tree.append(&widget);
         }
-        drop(icons);
+        drop(avatars);
 
         if let Some(value) = scroll {
             let tree = self.tree.clone();
@@ -450,110 +587,6 @@ impl SessionPage {
             });
         }
     }
-
-    fn add_channel(&self, channel: &Channel, depth: usize, user_count: usize) {
-        let row_box = gtk::Box::builder()
-            .spacing(8)
-            .margin_start(indent(depth))
-            .build();
-        row_box.append(&gtk::Image::from_icon_name("folder-symbolic"));
-        let name = gtk::Label::builder()
-            .label(if channel.name.is_empty() && channel.id == 0 {
-                "Root"
-            } else {
-                &channel.name
-            })
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["channel-name"])
-            .build();
-        row_box.append(&name);
-        if user_count > 0 {
-            row_box.append(
-                &gtk::Label::builder()
-                    .label(user_count.to_string())
-                    .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
-        }
-        let row = gtk::ListBoxRow::builder()
-            .child(&row_box)
-            .name(format!("channel-{}", channel.id))
-            .tooltip_text("Click to join")
-            .build();
-        self.tree.append(&row);
-    }
-
-    fn add_user(
-        &self,
-        user: &User,
-        depth: usize,
-        own: Option<u32>,
-        talking: &HashSet<u32>,
-    ) -> gtk::Image {
-        let row_box = gtk::Box::builder()
-            .spacing(8)
-            .margin_start(indent(depth))
-            .build();
-        let icon = gtk::Image::builder()
-            .icon_name("avatar-default-symbolic")
-            .css_classes(["status"])
-            .build();
-        if talking.contains(&user.session) {
-            icon.add_css_class("talking");
-        }
-        row_box.append(&icon);
-        let name = gtk::Label::builder()
-            .label(&user.name)
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        if Some(user.session) == own {
-            name.add_css_class("own-user");
-        }
-        row_box.append(&name);
-
-        let badge = |icon_name: &str, tooltip: &str| {
-            let image = gtk::Image::builder()
-                .icon_name(icon_name)
-                .tooltip_text(tooltip)
-                .css_classes(["dim-label"])
-                .build();
-            row_box.append(&image);
-        };
-        if user.deaf {
-            badge("audio-volume-muted-symbolic", "Deafened by server");
-        } else if user.self_deaf {
-            badge("audio-volume-muted-symbolic", "Deafened");
-        }
-        if user.mute || user.suppress {
-            badge("microphone-disabled-symbolic", "Muted by server");
-        } else if user.self_mute {
-            badge("microphone-disabled-symbolic", "Muted");
-        }
-        if user.recording {
-            badge("media-record-symbolic", "Recording");
-        }
-
-        let is_own = own == Some(user.session);
-        let row = gtk::ListBoxRow::builder()
-            .child(&row_box)
-            .activatable(!is_own)
-            .name(format!("user-{}", user.session))
-            .build();
-        if !is_own {
-            row.set_tooltip_text(Some("Click to send a private message"));
-        }
-        self.tree.append(&row);
-        icon
-    }
-}
-
-/// Left margin for a tree row, capped so absurdly deep trees stay usable.
-fn indent(depth: usize) -> i32 {
-    INDENT * depth.min(12) as i32
 }
 
 /// Maps dBFS to the 0..1 range of the level bars.

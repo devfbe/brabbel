@@ -4,9 +4,6 @@
 //! shows: per-subtree people counts, collapsed empty branches, folded runs of
 //! empty siblings and the "With people" filter.
 
-// Consumed by the session window in a later task.
-#![allow(dead_code)]
-
 use std::collections::{HashMap, HashSet};
 
 use brabbel_session::{ServerModel, TreeEntry};

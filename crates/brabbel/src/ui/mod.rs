@@ -1,15 +1,18 @@
 //! The application window and the controller that connects the session,
 //! the audio engine and the widgets (ADR 0010).
 
+mod avatar;
+mod channel_info;
 mod chat;
 mod dialogs;
 mod push_to_talk;
 mod server_list;
 mod session;
 mod tree;
+mod tree_rows;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +52,10 @@ struct Connection {
     udp: bool,
     latency_ms: Option<f32>,
     tree_dirty: bool,
+    /// Channel descriptions by description hash.
+    descriptions: HashMap<Vec<u8>, String>,
+    /// Channels whose description was requested and has not arrived yet.
+    description_requests: HashSet<u32>,
 }
 
 impl Connection {
@@ -332,7 +339,8 @@ impl App {
         self.controls.set_deafened(false);
         self.controls.set_loopback(false);
         let audio = self.config.borrow().audio.clone();
-        self.session.reset(&entry.name, &audio);
+        let filter = self.config.borrow().tree_filter;
+        self.session.reset(&entry, &audio, filter);
         self.servers.borrow().set_connecting(Some(index));
 
         *self.conn.borrow_mut() = Some(Connection {
@@ -350,6 +358,8 @@ impl App {
             udp: false,
             latency_ms: None,
             tree_dirty: true,
+            descriptions: HashMap::new(),
+            description_requests: HashSet::new(),
         });
 
         let mut events = session.events;
@@ -388,13 +398,7 @@ impl App {
                 welcome_text,
                 ..
             } => self.on_connected(own_session, &welcome_text),
-            Event::ChannelUpdated(channel) => {
-                if let Some(conn) = self.conn.borrow_mut().as_mut() {
-                    conn.model.channels.insert(channel.id, channel);
-                    conn.tree_dirty = true;
-                }
-                self.update_channel_title();
-            }
+            Event::ChannelUpdated(channel) => self.on_channel_updated(channel),
             Event::ChannelRemoved(id) => {
                 if let Some(conn) = self.conn.borrow_mut().as_mut() {
                     conn.model.remove_channel(id);
@@ -500,6 +504,62 @@ impl App {
         }
         self.update_status();
         self.update_channel_title();
+    }
+
+    fn on_channel_updated(&self, channel: brabbel_session::Channel) {
+        let id = channel.id;
+        let arrived = {
+            let mut conn = self.conn.borrow_mut();
+            let Some(conn) = conn.as_mut() else { return };
+            if let Some(hash) = &channel.description_hash
+                && !channel.description.is_empty()
+                && conn.descriptions.get(hash) != Some(&channel.description)
+            {
+                conn.descriptions
+                    .insert(hash.clone(), channel.description.clone());
+            }
+            let arrived = (!channel.description_pending() && conn.description_requests.remove(&id))
+                .then(|| channel.description.clone());
+            conn.model.channels.insert(id, channel);
+            conn.tree_dirty = true;
+            arrived
+        };
+        if let Some(description) = arrived {
+            self.session.update_channel_info(id, &description);
+        }
+        self.update_channel_title();
+    }
+
+    /// Gives the info card of channel `id` its description: from the model or
+    /// the cache, or else asks the server for it once.
+    fn request_channel_description(&self, id: u32) {
+        let description = {
+            let mut conn = self.conn.borrow_mut();
+            let Some(conn) = conn.as_mut() else { return };
+            let Some(channel) = conn.model.channels.get(&id) else {
+                return;
+            };
+            let cached = channel
+                .description_hash
+                .as_ref()
+                .and_then(|hash| conn.descriptions.get(hash));
+            if let Some(description) = cached {
+                Some(description.clone())
+            } else if !channel.description_pending() {
+                Some(channel.description.clone())
+            } else {
+                if conn.description_requests.insert(id) {
+                    conn.handle.send(Command::RequestBlob {
+                        channels: vec![id],
+                        users: Vec::new(),
+                    });
+                }
+                None
+            }
+        };
+        if let Some(description) = description {
+            self.session.update_channel_info(id, &description);
+        }
     }
 
     fn on_user_updated(&self, user: brabbel_session::User) {
@@ -696,7 +756,20 @@ impl App {
                     portal.configure();
                 }
             }
+            SessionAction::RequestChannelBlob(id) => self.request_channel_description(id),
+            SessionAction::SetTreeFilter(filter) => {
+                self.config.borrow_mut().tree_filter = filter;
+                self.save_config_later();
+                self.mark_tree_dirty();
+            }
+            SessionAction::ToggleChannel(_) | SessionAction::Unfold(_) => self.mark_tree_dirty(),
             SessionAction::Disconnect => self.disconnect(),
+        }
+    }
+
+    fn mark_tree_dirty(&self) {
+        if let Some(conn) = self.conn.borrow_mut().as_mut() {
+            conn.tree_dirty = true;
         }
     }
 
@@ -800,8 +873,9 @@ impl App {
         }
         if conn.tree_dirty && conn.model.channels.contains_key(&0) {
             conn.tree_dirty = false;
+            let filter = self.config.borrow().tree_filter;
             self.session
-                .rebuild_tree(&conn.model, conn.own, &conn.talking);
+                .rebuild_tree(&conn.model, conn.own, &conn.talking, filter);
         }
     }
 }

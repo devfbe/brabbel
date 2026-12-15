@@ -425,7 +425,7 @@ fn is_safe_link(href: &str) -> bool {
 }
 
 /// Decodes `data:image/{png,jpeg,gif};base64,…`.
-fn decode_data_image(src: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_data_image(src: &str) -> Option<Vec<u8>> {
     let rest = src.trim().strip_prefix("data:")?;
     let (meta, data) = rest.split_once(',')?;
     let mut parts = meta.split(';').map(str::trim);

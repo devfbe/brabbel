@@ -8,6 +8,7 @@ use adw::prelude::*;
 use brabbel_session::TextTarget;
 use gtk::{gdk, gio, glib};
 
+use super::avatar;
 use crate::image;
 use crate::rich_text::{self, Block};
 
@@ -607,7 +608,7 @@ fn message_row(sender: Option<&str>, html: &str, own: bool) -> gtk::ListBoxRow {
     let row_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
-        .css_classes(["chat-row"])
+        .hexpand(true)
         .build();
     let time = glib::DateTime::now_local()
         .and_then(|t| t.format("%H:%M"))
@@ -637,19 +638,7 @@ fn message_row(sender: Option<&str>, html: &str, own: bool) -> gtk::ListBoxRow {
     for block in rich_text::render(html) {
         match block {
             Block::Markup(markup) => {
-                let label = gtk::Label::builder()
-                    .xalign(0.0)
-                    .wrap(true)
-                    .wrap_mode(gtk::pango::WrapMode::WordChar)
-                    .selectable(true)
-                    .build();
-                // Pango rejects some markup that is valid HTML, such as unknown
-                // colour names; show the text without formatting then.
-                if gtk::pango::parse_markup(&rich_text::without_links(&markup), '\0').is_ok() {
-                    label.set_markup(&markup);
-                } else {
-                    label.set_text(&crate::html::to_plain_text(&markup));
-                }
+                let label = markup_label(&markup);
                 if sender.is_none() {
                     label.add_css_class("chat-system");
                 }
@@ -659,14 +648,47 @@ fn message_row(sender: Option<&str>, html: &str, own: bool) -> gtk::ListBoxRow {
         }
     }
 
+    let outer = gtk::Box::builder()
+        .spacing(10)
+        .css_classes(["chat-row"])
+        .build();
+    match sender {
+        Some(name) => {
+            let avatar = avatar::avatar(name, 32);
+            avatar.set_valign(gtk::Align::Start);
+            outer.append(&avatar);
+        }
+        None => outer.append(&gtk::Box::builder().width_request(32).build()),
+    }
+    outer.append(&row_box);
+
     gtk::ListBoxRow::builder()
-        .child(&row_box)
+        .child(&outer)
         .activatable(false)
         .focusable(false)
         .build()
 }
 
-fn picture(bytes: &[u8]) -> gtk::Widget {
+/// A wrapping, selectable label for a [`Block::Markup`].
+pub(super) fn markup_label(markup: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .build();
+    // Pango rejects some markup that is valid HTML, such as unknown
+    // colour names; show the text without formatting then.
+    if gtk::pango::parse_markup(&rich_text::without_links(markup), '\0').is_ok() {
+        label.set_markup(markup);
+    } else {
+        label.set_text(&crate::html::to_plain_text(markup));
+    }
+    label
+}
+
+/// A thumbnail for a [`Block::Image`]; click to enlarge.
+pub(super) fn picture(bytes: &[u8]) -> gtk::Widget {
     let Some(texture) = image::texture(bytes) else {
         return gtk::Label::builder()
             .label("[picture could not be shown]")

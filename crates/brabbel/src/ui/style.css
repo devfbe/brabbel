@@ -1,16 +1,68 @@
-/* Talking and transmitting indicators use the success colour like Mumble's
-   green mouth, so they stay distinct from the accent colour of selections. */
-image.status.talking {
-  color: @success_color;
-  -gtk-icon-shadow: 0 0 6px alpha(@success_color, 0.6);
+/* Avatars: GNOME palette colours, picked by a hash of the name. */
+.avatar {
+  border-radius: 9999px;
+  color: white;
+  font-weight: bold;
 }
 
-image.status.muted {
-  color: @error_color;
+.avatar-0 { background-color: #3584e4; }
+.avatar-1 { background-color: #2190a4; }
+.avatar-2 { background-color: #26a269; }
+.avatar-3 { background-color: #c88800; }
+.avatar-4 { background-color: #e66100; }
+.avatar-5 { background-color: #c01c28; }
+.avatar-6 { background-color: #c061cb; }
+.avatar-7 { background-color: #813d9c; }
+.avatar-8 { background-color: #986a44; }
+.avatar-9 { background-color: #6f8396; }
+
+/* Talking uses the success colour like Mumble's green mouth, so it stays
+   distinct from the accent colour of selections. */
+.avatar.talking {
+  box-shadow: 0 0 0 1px @sidebar_bg_color, 0 0 0 3px @success_color;
+  animation: talking-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes talking-pulse {
+  50% {
+    box-shadow: 0 0 0 1px @sidebar_bg_color, 0 0 0 5px alpha(@success_color, 0.35);
+  }
 }
 
 .channel-name {
   font-weight: 600;
+}
+
+row.own-channel {
+  background-color: alpha(@accent_bg_color, 0.2);
+}
+
+.people-badge {
+  background-color: alpha(@success_color, 0.15);
+  color: @success_color;
+  border-radius: 8px;
+  padding: 0 6px;
+  font-size: smaller;
+  font-weight: bold;
+}
+
+button.tree-button {
+  min-height: 20px;
+  min-width: 20px;
+  padding: 0;
+}
+
+.chip {
+  background-color: alpha(currentColor, 0.08);
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+
+.channel-info-title {
+  color: white;
+  font-size: 16pt;
+  font-weight: 800;
+  text-shadow: 0 2px 8px black;
 }
 
 .own-user {
