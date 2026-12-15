@@ -7,7 +7,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::avatar;
-use super::channel_info::{MAX_PICTURES, append_blocks, clear, dim_label, limit_pictures};
+use super::channel_info::{
+    MAX_PICTURES, append_blocks, clear, decode_pictures, dim_label, limit_pictures,
+};
 use crate::rich_text;
 use crate::store::UserPrefs;
 
@@ -283,9 +285,11 @@ impl UserCard {
         let current = self.generation.clone();
         let comment = self.comment.clone();
         glib::spawn_future_local(async move {
-            let rendered =
-                gio::spawn_blocking(move || limit_pictures(rich_text::render(&html), MAX_PICTURES))
-                    .await;
+            let rendered = gio::spawn_blocking(move || {
+                let (blocks, hidden) = limit_pictures(rich_text::render(&html), MAX_PICTURES);
+                (decode_pictures(blocks), hidden)
+            })
+            .await;
             if current.get() != generation {
                 return;
             }

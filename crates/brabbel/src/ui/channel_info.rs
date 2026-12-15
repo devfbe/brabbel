@@ -15,7 +15,8 @@ const CARD_WIDTH: i32 = 340;
 const HEADER_HEIGHT: i32 = 120;
 /// Longer descriptions scroll.
 const MAX_DESCRIPTION_HEIGHT: i32 = 320;
-/// Pictures decoded on the main thread are slow; the card shows only a few.
+/// Pictures are large even when decoded off the main thread; the card shows
+/// only a few.
 pub(super) const MAX_PICTURES: usize = 4;
 
 /// What the card shows about a channel.
@@ -34,6 +35,24 @@ pub struct ChannelInfo {
     pub description: Option<String>,
     /// The `mumble://` link for "Copy link".
     pub link: String,
+}
+
+/// A rendered block with its picture decoded, ready to show.
+pub(super) enum Shown {
+    Markup(String),
+    /// `None` if the picture could not be decoded.
+    Picture(Option<gtk::gdk::Texture>),
+}
+
+/// Decodes the pictures of `blocks`. Slow, so it runs off the main thread.
+pub(super) fn decode_pictures(blocks: Vec<Block>) -> Vec<Shown> {
+    blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Markup(markup) => Shown::Markup(markup),
+            Block::Image(bytes) => Shown::Picture(image::texture(&bytes)),
+        })
+        .collect()
 }
 
 /// An open info card.
@@ -219,18 +238,19 @@ impl ChannelCard {
             let rendered = gio::spawn_blocking(move || {
                 let (image, rest) = split_header_image(&html);
                 let (blocks, hidden) = limit_pictures(rich_text::render(&rest), MAX_PICTURES);
-                (image, blocks, hidden)
+                let header = image.as_deref().and_then(image::texture);
+                (header, decode_pictures(blocks), hidden)
             })
             .await;
             if current.get() != generation {
                 return;
             }
             clear(&description);
-            let Ok((image, blocks, hidden)) = rendered else {
+            let Ok((texture, blocks, hidden)) = rendered else {
                 description.append(&dim_label("The description could not be shown."));
                 return;
             };
-            if let Some(texture) = image.as_deref().and_then(image::texture) {
+            if let Some(texture) = texture {
                 clear(&header);
                 header.append(&picture_header(&name, &texture));
             }
@@ -268,17 +288,17 @@ impl ChannelCard {
 }
 
 /// Adds rendered rich text to `container`; `hidden` pictures were dropped.
-pub(super) fn append_blocks(container: &gtk::Box, blocks: Vec<Block>, hidden: usize) {
+pub(super) fn append_blocks(container: &gtk::Box, blocks: Vec<Shown>, hidden: usize) {
     for block in blocks {
         match block {
-            Block::Markup(markup) => {
+            Shown::Markup(markup) => {
                 let label = chat::markup_label(&markup);
                 // A selectable label would take the focus and select
                 // all text when the card opens.
                 label.set_selectable(false);
                 container.append(&label);
             }
-            Block::Image(bytes) => container.append(&chat::picture(&bytes)),
+            Shown::Picture(texture) => container.append(&chat::picture_of(texture)),
         }
     }
     match hidden {
@@ -532,6 +552,18 @@ mod tests {
             .filter(|b| matches!(b, Block::Image(_)))
             .count();
         assert_eq!(images, 49);
+    }
+
+    #[test]
+    fn pictures_are_decoded_before_they_are_shown() {
+        let shown = decode_pictures(vec![
+            Block::Markup("text".into()),
+            Block::Image(PNG.to_vec()),
+            Block::Image(vec![0]),
+        ]);
+        assert!(matches!(&shown[0], Shown::Markup(m) if m == "text"));
+        assert!(matches!(shown[1], Shown::Picture(Some(_))));
+        assert!(matches!(shown[2], Shown::Picture(None)));
     }
 
     #[test]

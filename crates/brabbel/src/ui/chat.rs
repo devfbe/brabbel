@@ -790,7 +790,12 @@ pub(super) fn markup_label(markup: &str) -> gtk::Label {
 
 /// A thumbnail for a [`Block::Image`]; click to enlarge.
 pub(super) fn picture(bytes: &[u8]) -> gtk::Widget {
-    let Some(texture) = image::texture(bytes) else {
+    picture_of(image::texture(bytes))
+}
+
+/// A thumbnail for a decoded picture, or a note if it could not be decoded.
+pub(super) fn picture_of(texture: Option<gdk::Texture>) -> gtk::Widget {
+    let Some(texture) = texture else {
         return gtk::Label::builder()
             .label("[picture could not be shown]")
             .xalign(0.0)
