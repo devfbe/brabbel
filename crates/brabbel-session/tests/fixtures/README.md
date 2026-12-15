@@ -19,3 +19,10 @@ cat c1.pem c2.pem k1.pem > two-certs.pem
 ```
 
 Made with OpenSSL 3.6.5.
+
+`identity-0.1.0.pem` is an `identity.pem` as brabbel 0.1.0 wrote it (ECDSA
+P-256, CN "brabbel user", certificate then PKCS#8 key). It was made with the
+0.1.0 code: `Identity::generate("brabbel user")` from the `v0.1.0` tag, written
+as `format!("{}{}", identity.cert_pem, identity.key_pem)` like 0.1.0's
+`Store::load_or_create_identity`. Its SHA-256 fingerprint is
+`c6c68155d392330714a8e3ad412a049b01c53e05bb3ca7ef4838b793503d9e6b`.

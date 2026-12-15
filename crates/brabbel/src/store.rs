@@ -632,6 +632,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn identity_written_by_0_1_0_loads() {
+        const PEM: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../brabbel-session/tests/fixtures/identity-0.1.0.pem"
+        ));
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.data_dir).unwrap();
+        std::fs::write(store.identity_path(), PEM).unwrap();
+        let identity = store.load_or_create_identity().unwrap();
+        assert_eq!(
+            identity.fingerprint().unwrap(),
+            "c6c68155d392330714a8e3ad412a049b01c53e05bb3ca7ef4838b793503d9e6b"
+        );
+        assert_eq!(std::fs::read_to_string(store.identity_path()).unwrap(), PEM);
+    }
+
     const LEGACY_P12: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../brabbel-session/tests/fixtures/legacy-empty-password.p12"
