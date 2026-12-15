@@ -62,9 +62,9 @@ impl Watch {
         self.label = found.map(|d| d.label.clone());
     }
 
-    /// Feeds the current match of the stored device `node`; returns a notice
-    /// once a change in presence has settled.
-    fn update(&mut self, found: Option<&AudioDevice>, node: &str, now: Instant) -> Option<Notice> {
+    /// Feeds the current match of the stored device; returns a notice once a
+    /// change in presence has settled. `name` stands in for a label never seen.
+    fn update(&mut self, found: Option<&AudioDevice>, name: &str, now: Instant) -> Option<Notice> {
         let Some(debounce) = self.debounce.as_mut() else {
             self.reset(found);
             return None;
@@ -74,7 +74,7 @@ impl Watch {
         }
         let present = debounce.update(found.is_some(), now)?;
         self.present = present;
-        let label = self.label.clone().unwrap_or_else(|| node.to_string());
+        let label = self.label.clone().unwrap_or_else(|| name.to_string());
         Some(if present {
             Notice::Back(label)
         } else {
@@ -89,6 +89,21 @@ impl Watch {
             return Some(None);
         }
         found.map(|d| Some(d.node_name.clone()))
+    }
+
+    /// The target for a stream started now: the settled view once a list was
+    /// seen, else the current match.
+    fn start_target(
+        &self,
+        kind: DeviceKind,
+        stored: &DeviceSetting,
+        devices: &[AudioDevice],
+    ) -> Option<String> {
+        if self.debounce.is_none() {
+            return effective_target(kind, Some(stored), devices);
+        }
+        let found = resolve(kind, &stored.node, stored.device.as_deref(), devices);
+        self.wanted(found).flatten()
     }
 }
 
@@ -162,7 +177,9 @@ pub fn device_rows(
             (rows, index.map_or(0, |i| i + 1))
         }
         None => {
-            let name = last_label.unwrap_or(&setting.node);
+            let name = last_label
+                .or(setting.label.as_deref())
+                .unwrap_or(&setting.node);
             rows.push(format!("{name} (not connected)"));
             let index = rows.len() - 1;
             (rows, index)
@@ -179,6 +196,7 @@ fn choice_at(kind: DeviceKind, index: usize, devices: &[AudioDevice]) -> Choice 
         Some(device) => Choice::Device(DeviceSetting {
             node: device.node_name.clone(),
             device: device.device_name.clone(),
+            label: Some(device.label.clone()),
         }),
         None => Choice::Keep,
     }
@@ -217,19 +235,22 @@ impl App {
         });
     }
 
-    /// Where a new engine connects its streams; a stored device that is
-    /// missing right now gives the system default.
+    /// Where a new engine connects its streams, as far as presence has
+    /// settled; a stored device that is missing gives the system default.
     pub(super) fn device_targets(&self) -> StreamTargets {
         let config = self.config.borrow();
         let list = self.devices.list.borrow();
-        let target = |kind| effective_target(kind, setting(&config.audio, kind), &list);
-        let targets = StreamTargets {
+        let target = |kind| {
+            let mut watch = self.devices.watch(kind).borrow_mut();
+            let target = setting(&config.audio, kind)
+                .and_then(|stored| watch.start_target(kind, stored, &list));
+            watch.applied = target.clone();
+            target
+        };
+        StreamTargets {
             input: target(DeviceKind::Input),
             output: target(DeviceKind::Output),
-        };
-        self.devices.input.borrow_mut().applied = targets.input.clone();
-        self.devices.output.borrow_mut().applied = targets.output.clone();
-        targets
+        }
     }
 
     /// The name of the device of `kind` for messages.
@@ -238,11 +259,11 @@ impl App {
             return label;
         }
         setting(&self.config.borrow().audio, kind)
-            .map(|s| s.node.clone())
+            .map(|s| s.label.clone().unwrap_or_else(|| s.node.clone()))
             .unwrap_or_else(|| "the chosen device".to_string())
     }
 
-    fn poll_devices(&self) {
+    fn poll_devices(self: &Rc<Self>) {
         if !self.devices.received.get() {
             return;
         }
@@ -254,14 +275,23 @@ impl App {
 
     /// Feeds the presence of the stored device of `kind` and moves the
     /// stream once a change has settled.
-    fn poll_device(&self, kind: DeviceKind, now: Instant) {
+    fn poll_device(self: &Rc<Self>, kind: DeviceKind, now: Instant) {
         let Some(stored) = setting(&self.config.borrow().audio, kind).cloned() else {
             return;
         };
         let list = self.devices.list.borrow();
         let found = resolve(kind, &stored.node, stored.device.as_deref(), &list);
+        if let Some(device) = found
+            && stored.label.as_deref() != Some(device.label.as_str())
+        {
+            if let Some(setting) = setting_mut(&mut self.config.borrow_mut().audio, kind) {
+                setting.label = Some(device.label.clone());
+            }
+            self.save_config_later();
+        }
+        let name = stored.label.as_deref().unwrap_or(&stored.node);
         let mut watch = self.devices.watch(kind).borrow_mut();
-        let notice = watch.update(found, &stored.node, now);
+        let notice = watch.update(found, name, now);
         let wanted = watch.wanted(found);
         let conn = self.conn.borrow();
         let Some(engine) = conn.as_ref().and_then(|c| c.engine.as_ref()) else {
@@ -379,6 +409,14 @@ mod tests {
         DeviceSetting {
             node: node.into(),
             device: device.map(Into::into),
+            label: None,
+        }
+    }
+
+    fn labelled(node: &str, label: &str) -> DeviceSetting {
+        DeviceSetting {
+            label: Some(label.into()),
+            ..setting(node, None)
         }
     }
 
@@ -438,6 +476,13 @@ mod tests {
         let (rows, selected) = device_rows(DeviceKind::Output, Some(&gone), None, &[]);
         assert_eq!(rows, ["System default", "mic.gone (not connected)"]);
         assert_eq!(selected, 1);
+
+        // After a restart the stored label names it; a label seen since wins.
+        let stored = labelled("mic.gone", "USB Mic");
+        let (rows, _) = device_rows(DeviceKind::Input, Some(&stored), None, &[]);
+        assert_eq!(rows, ["System default", "USB Mic (not connected)"]);
+        let (rows, _) = device_rows(DeviceKind::Input, Some(&stored), Some("Seen"), &[]);
+        assert_eq!(rows, ["System default", "Seen (not connected)"]);
     }
 
     #[test]
@@ -446,11 +491,15 @@ mod tests {
         assert_eq!(choice_at(DeviceKind::Input, 0, &list), Choice::Default);
         assert_eq!(
             choice_at(DeviceKind::Input, 2, &list),
-            Choice::Device(setting("mic.b", None))
+            Choice::Device(labelled("mic.b", "Mic B"))
         );
         assert_eq!(
             choice_at(DeviceKind::Output, 1, &list),
-            Choice::Device(setting("out.a", Some("card.a")))
+            Choice::Device(DeviceSetting {
+                node: "out.a".into(),
+                device: Some("card.a".into()),
+                label: Some("Speakers".into()),
+            })
         );
         // The "(not connected)" row, or no selection.
         assert_eq!(choice_at(DeviceKind::Output, 2, &list), Choice::Keep);
@@ -508,6 +557,80 @@ mod tests {
         assert_eq!(
             watch.wanted(found(&list).as_ref()),
             Some(Some("mic.a".into()))
+        );
+    }
+
+    #[test]
+    fn start_target_follows_the_settled_view() {
+        let list = list();
+        let stored = setting("mic.a", None);
+        let t0 = Instant::now();
+
+        // Before the first list: the current match.
+        let watch = Watch::default();
+        assert_eq!(
+            watch
+                .start_target(DeviceKind::Input, &stored, &list)
+                .as_deref(),
+            Some("mic.a")
+        );
+
+        // Just appeared, not settled: start on the default, so the settled
+        // change moves the stream once.
+        let mut watch = Watch::default();
+        watch.reset(None);
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        assert_eq!(watch.update(mic, "mic.a", t0), None);
+        assert_eq!(watch.start_target(DeviceKind::Input, &stored, &list), None);
+        assert_eq!(
+            watch.update(mic, "mic.a", t0 + DEBOUNCE),
+            Some(Notice::Back("Mic A".into()))
+        );
+        assert_eq!(
+            watch
+                .start_target(DeviceKind::Input, &stored, &list)
+                .as_deref(),
+            Some("mic.a")
+        );
+
+        // Just disappeared, not settled: no node to target, so the default.
+        assert_eq!(watch.update(None, "mic.a", t0 + DEBOUNCE * 2), None);
+        assert_eq!(watch.start_target(DeviceKind::Input, &stored, &[]), None);
+    }
+
+    #[test]
+    fn renamed_node_is_retargeted_without_notice() {
+        let t0 = Instant::now();
+        let old = dev(
+            DeviceKind::Output,
+            "bluez_output.AA.1",
+            Some("bluez_card.AA"),
+            "Headset",
+        );
+        let mut watch = Watch::default();
+        watch.reset(Some(&old));
+        watch.applied = Some(old.node_name.clone());
+
+        let new = dev(
+            DeviceKind::Output,
+            "bluez_output.AA.a2dp-sink",
+            Some("bluez_card.AA"),
+            "Headset",
+        );
+        let stored = setting("bluez_output.AA.1", Some("bluez_card.AA"));
+        let list = [new];
+        let found = resolve(
+            DeviceKind::Output,
+            &stored.node,
+            stored.device.as_deref(),
+            &list,
+        );
+        for later in [t0, t0 + DEBOUNCE, t0 + DEBOUNCE * 2] {
+            assert_eq!(watch.update(found, &stored.node, later), None);
+        }
+        assert_eq!(
+            watch.wanted(found),
+            Some(Some("bluez_output.AA.a2dp-sink".into()))
         );
     }
 

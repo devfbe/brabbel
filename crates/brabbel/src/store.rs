@@ -45,11 +45,14 @@ pub struct AudioSettings {
 }
 
 /// A chosen audio device: its `node.name`, and its `device.name`, which
-/// finds it again when the node is renamed.
+/// finds it again when the node is renamed. The label names it while it is
+/// not connected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSetting {
     pub node: String,
     pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl Default for AudioSettings {
@@ -532,6 +535,7 @@ mod tests {
                 input_device: Some(DeviceSetting {
                     node: "alsa_input.x".into(),
                     device: Some("alsa_card.x".into()),
+                    label: Some("Mic".into()),
                 }),
                 output_device: None,
             },
@@ -644,6 +648,16 @@ mod tests {
         let audio = store.load_config().audio;
         assert_eq!(audio.input_device, None);
         assert_eq!(audio.output_device, None);
+
+        std::fs::write(
+            store.config_path(),
+            "[audio.input_device]\nnode = \"alsa_input.x\"\ndevice = \"alsa_card.x\"\n",
+        )
+        .unwrap();
+        let input = store.load_config().audio.input_device.unwrap();
+        assert_eq!(input.node, "alsa_input.x");
+        assert_eq!(input.device.as_deref(), Some("alsa_card.x"));
+        assert_eq!(input.label, None);
     }
 
     #[test]
@@ -653,10 +667,12 @@ mod tests {
         config.audio.input_device = Some(DeviceSetting {
             node: "alsa_input.usb-mic".into(),
             device: Some("alsa_card.usb-mic".into()),
+            label: Some("USB Microphone".into()),
         });
         config.audio.output_device = Some(DeviceSetting {
             node: "bluez_output.AA.1".into(),
             device: None,
+            label: None,
         });
         store.save_config(&config).unwrap();
         assert_eq!(store.load_config(), config);
