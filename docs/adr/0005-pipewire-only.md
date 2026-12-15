@@ -57,3 +57,5 @@ second and then reports the devices afresh. During a session the audio
 engine is replaced by a new one, tried after about 1 s and then about every
 2 s; mute, deafen and the per-user volumes carry over. If audio is not back
 after about 10 s, brabbel says "Audio unavailable" once and keeps trying.
+When the engine cannot start as a session connects, brabbel says so and
+tries again about every 2 s in the same way, without a second notice.

@@ -75,7 +75,8 @@ struct Connection {
     connected_at: Option<Instant>,
     /// The reconnect backoff this connection came back with, if it did.
     backoff: Option<reconnect::Backoff>,
-    /// Set while a new engine is to be started after PipeWire was lost.
+    /// Set while a new engine is to be started after PipeWire was lost or
+    /// the engine could not start.
     audio_restart: Option<AudioRestart>,
 }
 
@@ -594,6 +595,7 @@ impl App {
             Err(err) => {
                 tracing::error!("audio unavailable: {err}");
                 self.toast(&format!("Audio unavailable: {err}"));
+                conn.audio_restart = Some(AudioRestart::after_failed_start(Instant::now()));
             }
         }
         let started = conn.engine.is_some();
@@ -1111,7 +1113,8 @@ impl App {
         }
     }
 
-    /// Starts a new engine for `conn` if one is due after PipeWire was lost.
+    /// Starts a new engine for `conn` if one is due after PipeWire was lost
+    /// or the engine could not start.
     /// The engine state the user set lives in `controls`, so it carries over.
     fn restart_audio(&self, conn: &mut Connection, now: Instant) {
         let Some(restart) = conn.audio_restart.as_mut().filter(|r| r.due(now)) else {

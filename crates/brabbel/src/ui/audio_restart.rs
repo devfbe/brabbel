@@ -1,5 +1,5 @@
-//! When to start a new audio engine after PipeWire went away, and when to
-//! tell the user that it does not come back.
+//! When to start a new audio engine after PipeWire went away or the engine
+//! could not start, and when to tell the user that it does not come back.
 
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,8 @@ pub const RETRY: Duration = Duration::from_secs(2);
 /// How long audio may stay away before the user is told.
 const TELL_AFTER: Duration = Duration::from_secs(10);
 
-/// Attempts to start a new engine after the connection to PipeWire was lost.
+/// Attempts to start a new engine after the connection to PipeWire was lost
+/// or the engine could not start.
 #[derive(Debug)]
 pub struct AudioRestart {
     lost_at: Instant,
@@ -26,6 +27,16 @@ impl AudioRestart {
             lost_at: now,
             next: now + FIRST_TRY,
             told: false,
+        }
+    }
+
+    /// For an engine that failed to start at `now` when the session
+    /// connected. The user was told then, so is not told again.
+    pub fn after_failed_start(now: Instant) -> AudioRestart {
+        AudioRestart {
+            lost_at: now,
+            next: now + RETRY,
+            told: true,
         }
     }
 
@@ -75,5 +86,17 @@ mod tests {
         assert!(restart.failed(t0 + Duration::from_secs(11)));
         assert!(!restart.failed(t0 + Duration::from_secs(13)));
         assert!(!restart.failed(t0 + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_failed_start_at_connect_is_retried_quietly() {
+        let t0 = Instant::now();
+        let mut restart = AudioRestart::after_failed_start(t0);
+        assert!(!restart.due(t0 + RETRY - Duration::from_millis(1)));
+        assert!(restart.due(t0 + RETRY));
+        // The user was told at connect already.
+        for secs in [2, 4, 10, 12, 60] {
+            assert!(!restart.failed(t0 + Duration::from_secs(secs)));
+        }
     }
 }
