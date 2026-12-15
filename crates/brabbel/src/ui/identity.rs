@@ -2,7 +2,7 @@
 //!
 //! Every flow ends in a callback so the Preferences page can refresh itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -47,6 +47,19 @@ fn mumble_error_text(error: &MumbleImportError) -> String {
         MumbleImportError::TooLarge => "The file is too large".to_string(),
         MumbleImportError::Invalid(e) => import_error_text(e),
     }
+}
+
+/// Runs `parse` off the main thread: a PKCS#12 file sets its own key
+/// derivation cost, so parsing can take long.
+async fn parse_off_thread<E: Send + 'static>(
+    parse: impl FnOnce() -> Result<Identity, E> + Send + 'static,
+    crashed: impl FnOnce(IdentityError) -> E,
+) -> Result<Identity, E> {
+    gio::spawn_blocking(parse).await.unwrap_or_else(|_| {
+        Err(crashed(IdentityError::Pkcs12(
+            "reading it failed".to_string(),
+        )))
+    })
 }
 
 /// Writes `data` readable by the owner only.
@@ -300,36 +313,44 @@ pub fn import_from_mumble(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
         glib::spawn_future_local(async move {
             match dialog.open_future(Some(&app.window)).await {
                 Ok(file) => match file.path() {
-                    Some(path) => import_mumble_file(&app, &parent, &path, done),
+                    Some(path) => import_mumble_file(&app, &parent, path, done),
                     None => done(),
                 },
                 Err(_) => done(),
             }
         });
     } else {
-        import_mumble_file(app, parent, &mumble_settings_path(), done);
+        import_mumble_file(app, parent, mumble_settings_path(), done);
     }
 }
 
-fn import_mumble_file(app: &Rc<App>, parent: &gtk::Widget, path: &Path, done: Done) {
-    match crate::store::read_mumble_certificate(path) {
-        Ok(identity) => confirm_import(
-            app,
-            parent,
-            "Import Identity from Mumble?",
-            identity,
-            IdentitySource::Mumble,
-            done,
-        ),
-        Err(e) => {
-            dialogs::error_dialog(
-                parent,
-                "Could Not Import from Mumble",
-                &mumble_error_text(&e),
-            );
-            done();
+fn import_mumble_file(app: &Rc<App>, parent: &gtk::Widget, path: PathBuf, done: Done) {
+    let (app, parent) = (app.clone(), parent.clone());
+    glib::spawn_future_local(async move {
+        let result = parse_off_thread(
+            move || crate::store::read_mumble_certificate(&path),
+            MumbleImportError::Invalid,
+        )
+        .await;
+        match result {
+            Ok(identity) => confirm_import(
+                &app,
+                &parent,
+                "Import Identity from Mumble?",
+                identity,
+                IdentitySource::Mumble,
+                done,
+            ),
+            Err(e) => {
+                dialogs::error_dialog(
+                    &parent,
+                    "Could Not Import from Mumble",
+                    &mumble_error_text(&e),
+                );
+                done();
+            }
         }
-    }
+    });
 }
 
 pub fn import_from_file(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
@@ -382,9 +403,11 @@ pub fn import_from_file(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
             .and_then(|n| n.extension().map(|e| e.to_ascii_lowercase()))
             .is_some_and(|e| e == "pem");
         let result = if is_pem {
-            Identity::from_pem(&String::from_utf8_lossy(&bytes))
+            let pem = String::from_utf8_lossy(&bytes).into_owned();
+            parse_off_thread(move || Identity::from_pem(&pem), |e| e).await
         } else {
-            match Identity::from_pkcs12(&bytes, "") {
+            let der = bytes.clone();
+            match parse_off_thread(move || Identity::from_pkcs12(&der, ""), |e| e).await {
                 Err(IdentityError::WrongPassword) => match ask_password(&parent, &bytes).await {
                     Some(result) => result,
                     None => return done(),
@@ -448,7 +471,8 @@ async fn ask_password(
         if dialog.choose_future(Some(parent)).await != "ok" {
             return None;
         }
-        match Identity::from_pkcs12(bytes, entry.text().as_str()) {
+        let (der, password) = (bytes.to_vec(), entry.text().to_string());
+        match parse_off_thread(move || Identity::from_pkcs12(&der, &password), |e| e).await {
             Err(IdentityError::WrongPassword) => error = Some("The password is wrong. Try again."),
             other => return Some(other),
         }
