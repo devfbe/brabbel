@@ -1,0 +1,232 @@
+<style>
+  .bbpage { background:#141417; padding:26px; border-radius:16px; color:#f2f2f5; font-family:Cantarell,Inter,system-ui,sans-serif; font-size:13px; }
+  .bbpage h2 { color:#fff; margin-top:0 } .bbpage h3 { color:#fff !important; margin:0 } .bbpage .subtitle { color:#a8a8b3; }
+  .bbpage .option { background:#1c1c21 !important; border-color:#34343c !important; color:#ddd; display:block !important; padding:14px !important }
+  .bbpage .option.selected { border-color:#ff8a2a !important; box-shadow:0 0 0 2px #ff8a2a55; }
+  .bbpage .letter { background:#2c2c33 !important; color:#fff !important; }
+  .grid4 { display:grid; grid-template-columns:repeat(auto-fit,minmax(285px,1fr)); gap:16px; }
+  .desc { color:#a8a8b3; font-size:12px; margin:6px 0 10px; min-height:48px }
+  .side { background:#2a2a2f; border-radius:12px; border:1px solid #000; height:560px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 8px 24px #0007 }
+  .hd { height:46px; display:flex; align-items:center; justify-content:center; flex-direction:column; border-bottom:1px solid #0003; flex:none }
+  .hd b { font-size:13px } .hd small { color:#9a9aa3; font-size:10px }
+  .body { flex:1; overflow:hidden; padding:6px 8px }
+  .vbar { height:46px; border-top:1px solid #0003; display:flex; align-items:center; gap:8px; padding:0 10px; flex:none }
+  .btn { width:28px; height:28px; border-radius:50%; background:#ffffff14; display:grid; place-items:center; font-size:12px }
+  .btn.on { background:#57e389; color:#123 }
+  .meter { flex:1; height:5px; border-radius:3px; background:#ffffff14; overflow:hidden } .meter i { display:block; height:100%; width:40%; background:#57e389 }
+  .r { display:flex; align-items:center; gap:6px; padding:3px 6px; border-radius:6px; white-space:nowrap; overflow:hidden }
+  .r.c { font-weight:600; color:#ddd } .r.dim { color:#77777f; font-weight:400 } .r.cur { background:#3584e433 }
+  .cnt { margin-left:auto; font-size:10px; color:#9a9aa3; display:flex; gap:4px; align-items:center }
+  .pc { background:#57e38922; color:#8ff0a4; border-radius:8px; padding:0 6px; font-size:10px; font-weight:700 }
+  .av { width:20px; height:20px; border-radius:50%; display:grid; place-items:center; font-size:9px; font-weight:700; color:#fff; flex:none }
+  .av.l { width:26px; height:26px; font-size:11px }
+  .talk { box-shadow:0 0 0 2px #2a2a2f, 0 0 0 3.5px #57e389; animation:p 1.1s ease-in-out infinite }
+  @keyframes p { 50% { box-shadow:0 0 0 2px #2a2a2f, 0 0 0 5px #57e38955 } }
+  .ic { color:#9a9aa3; font-size:10px }
+  .stack { display:flex } .stack .av { margin-left:-6px; box-shadow:0 0 0 2px #313137 } .stack .av:first-child { margin-left:0 }
+  .search { height:30px; border-radius:8px; background:#ffffff10; color:#8a8a93; display:flex; align-items:center; padding:0 10px; gap:6px; margin:4px 0 8px; font-size:12px }
+  .kbd { margin-left:auto; font-size:9px; border:1px solid #ffffff30; border-radius:4px; padding:0 4px }
+  .sec { font-size:10px; text-transform:uppercase; letter-spacing:.07em; color:#8a8a93; margin:10px 4px 6px }
+  .card { background:#313137; border-radius:10px; padding:8px 10px; margin-bottom:6px }
+  .card .path { font-size:10px; color:#8a8a93 } .card .nm { font-weight:700; display:flex; align-items:center; gap:6px }
+  .card.me { background:linear-gradient(135deg,#3584e433,#313137) ; border:1px solid #3584e455 }
+  .chip { display:inline-block; padding:3px 9px; border-radius:12px; background:#ffffff10; font-size:11px; margin-right:4px } .chip.on { background:#3584e4; color:#fff }
+  .crumb { display:flex; align-items:center; gap:6px; padding:6px 4px 8px; font-size:12px; color:#9a9aa3 } .crumb b { color:#fff }
+  .back { width:26px; height:26px; border-radius:50%; background:#ffffff14; display:grid; place-items:center; color:#fff }
+  .dr { display:flex; align-items:center; gap:8px; padding:8px 8px; border-radius:8px; margin-bottom:2px } .dr:hover { background:#ffffff0a }
+  .dr .t { display:flex; flex-direction:column } .dr .t small { font-size:10px; color:#8a8a93 }
+  .chev { margin-left:auto; color:#77777f; display:flex; gap:6px; align-items:center }
+  .split { display:flex; flex:1; overflow:hidden }
+  .rail { width:54px; background:#232327; display:flex; flex-direction:column; align-items:center; gap:7px; padding:8px 0; flex:none }
+  .sp { width:36px; height:36px; border-radius:12px; display:grid; place-items:center; font-size:15px; background:#ffffff10; position:relative }
+  .sp.on { background:#3584e4; border-radius:10px } .sp.on::before { content:""; position:absolute; left:-9px; width:4px; height:20px; border-radius:2px; background:#fff }
+  .sp .b { position:absolute; right:-4px; bottom:-3px; background:#57e389; color:#123; font-size:9px; font-weight:800; border-radius:7px; padding:0 4px; box-shadow:0 0 0 2px #232327 }
+  .railbody { flex:1; padding:6px 8px; overflow:hidden }
+  .jump { background:#2b2b30; border:1px solid #ffffff1a; border-radius:12px; width:430px; box-shadow:0 14px 40px #000c; overflow:hidden }
+  .jump .q { padding:12px 14px; font-size:15px; border-bottom:1px solid #ffffff12 } .jump .q span { color:#fff }
+  .jr { display:flex; gap:10px; align-items:center; padding:8px 14px } .jr small { color:#8a8a93; font-size:11px } .jr.hl { background:#3584e4 } .jr.hl small { color:#dbe8fb }
+  mark { background:none; color:#ffbe6f; font-weight:700 } .jr.hl mark { color:#fff; text-decoration:underline }
+
+  .info { display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:18px; margin-top:12px }
+  .ipop { background:#2b2b30; border-radius:14px; overflow:hidden; border:1px solid #ffffff14; box-shadow:0 12px 34px #000b }
+  .stars { height:120px; position:relative; background:radial-gradient(ellipse at 70% 120%,#5b2a86 0%,#1a1446 45%,#05050f 80%); overflow:hidden }
+  .stars i { position:absolute; width:2px; height:2px; border-radius:50%; background:#fff; animation:tw 2.4s ease-in-out infinite alternate }
+  @keyframes tw { from{opacity:.25} to{opacity:1} }
+  .planet { position:absolute; right:26px; bottom:-30px; width:110px; height:110px; border-radius:50%; background:radial-gradient(circle at 35% 30%,#ffbe6f,#e66100 55%,#63452c); box-shadow:0 0 40px #e6610066 }
+  .ring { position:absolute; right:6px; bottom:18px; width:150px; height:26px; border-radius:50%; border:3px solid #ffffff55; transform:rotate(-12deg) }
+  .ititle { position:absolute; left:14px; bottom:10px; font-size:20px; font-weight:800; text-shadow:0 2px 8px #000 }
+  .ibody { padding:12px 14px } .ibody p { margin:0 0 8px; color:#d6d6dc; line-height:1.45 }
+  .meta { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0 } .meta span { font-size:11px; background:#ffffff12; border-radius:10px; padding:2px 8px; color:#c8c8d0 }
+  .pill { padding:6px 12px; border-radius:8px; background:#ffffff14; font-size:12px; text-align:center } .pill.acc { background:#3584e4; color:#fff }
+  .chatmock { background:#1f1f23; border-radius:12px; border:1px solid #000; overflow:hidden }
+  .ban { display:flex; gap:10px; align-items:center; padding:8px 12px; background:linear-gradient(90deg,#1a1446,#2b2b30 70%); border-bottom:1px solid #0005 }
+  .thumb { width:44px; height:44px; border-radius:8px; background:radial-gradient(circle at 60% 70%,#e66100 0 18%,#1a1446 19% 60%,#05050f); flex:none }
+</style>
+
+<div class="bbpage">
+<h2>Kanalliste: vier Alternativen</h2>
+<p class="subtitle">Echte Struktur von mumble.coding4.coffee: ca. 120 Kanäle, bis zu 8 Ebenen tief, 12 Leute online in 6 Kanälen. Nutzernamen sind erfunden. Klick an, was dir gefällt (mehrere gehen).</p>
+
+<div class="options grid4" data-multiselect>
+
+<!-- 1 -->
+<div class="option" data-choice="1-baum-aufgeraeumt" onclick="toggleSelect(this)">
+  <div style="display:flex;gap:10px;align-items:center"><div class="letter">1</div><h3>Baum, aber aufgeräumt</h3></div>
+  <p class="desc">Der vertraute Baum. Zweige mit Leuten sind offen, leere zugeklappt. Die grüne Zahl zeigt, wie viele Leute irgendwo darunter stecken. Ein Filter blendet leere Kanäle ganz aus.</p>
+  <div class="side">
+    <div class="hd"><b>coding4.coffee</b><small>UDP · 18 ms · 12 online</small></div>
+    <div class="body">
+      <div style="padding:2px 2px 8px"><span class="chip">Alle</span><span class="chip on">Mit Leuten</span><span class="chip">🔍</span></div>
+      <div class="r c">▾ 🗀 coding4.coffee<span class="cnt"><span class="pc">12</span></span></div>
+      <div class="r c cur" style="padding-left:18px">▾ 🗀 Willkommensraum <span class="ic">ℹ</span><span class="cnt"><span class="pc">1</span></span></div>
+      <div class="r" style="padding-left:40px"><div class="av" style="background:#3584e4">S</div><b>sam</b></div>
+      <div class="r c" style="padding-left:18px">▾ 📻 TheRadio.CC <span class="ic">ℹ</span><span class="cnt"><span class="pc">1</span></span></div>
+      <div class="r c" style="padding-left:32px">▾ 🗀 Lobby</div>
+      <div class="r" style="padding-left:54px"><div class="av talk" style="background:#c061cb">R</div>dj-rike</div>
+      <div class="r dim" style="padding-left:32px">▸ 4 empty channels</div>
+      <div class="r c" style="padding-left:18px">▾ 🎮 gaming<span class="cnt"><span class="pc">1</span></span></div>
+      <div class="r c" style="padding-left:32px">▾ 🗀 Live</div>
+      <div class="r" style="padding-left:54px"><div class="av" style="background:#26a269">P</div>pixel</div>
+      <div class="r dim" style="padding-left:32px">▸ games · 12 channels</div>
+      <div class="r c" style="padding-left:18px">▾ 🛋 socializing<span class="cnt"><span class="pc">9</span></span></div>
+      <div class="r c" style="padding-left:32px">▾ 🗀 weltraum<span class="cnt">7</span></div>
+      <div class="r" style="padding-left:54px"><div class="av talk" style="background:#e66100">N</div>nova</div>
+      <div class="r" style="padding-left:54px"><div class="av" style="background:#1c71d8">K</div>kepler</div>
+      <div class="r" style="padding-left:54px"><div class="av" style="background:#9141ac">M</div>mika<span class="cnt">💬 🎙̸</span></div>
+      <div class="r dim" style="padding-left:54px">+ 4 more</div>
+      <div class="r c" style="padding-left:32px">▸ 🗀 kaminzimmer<span class="cnt">1</span></div>
+      <div class="r c" style="padding-left:32px">▸ 🗀 plüschwölkchen<span class="cnt">1</span></div>
+      <div class="r dim" style="padding-left:18px">▸ 5 empty areas</div>
+    </div>
+    <div class="vbar"><div class="btn on">🎙</div><div class="meter"><i></i></div><div class="btn">🎧</div><div class="btn">⚙</div></div>
+  </div>
+</div>
+
+<!-- 2 -->
+<div class="option" data-choice="2-wo-was-los-ist" onclick="toggleSelect(this)">
+  <div style="display:flex;gap:10px;align-items:center"><div class="letter">2</div><h3>Wo was los ist</h3></div>
+  <p class="desc">Statt Baum zuerst Leute: dein Kanal oben, darunter alle belegten Kanäle als Karten mit Pfad und Gesichtern, die belebtesten zuerst. Der ganze Baum ist einen Klick entfernt.</p>
+  <div class="side">
+    <div class="hd"><b>coding4.coffee</b><small>UDP · 18 ms · 12 online</small></div>
+    <div class="body">
+      <div class="search">🔍 Kanal oder Person suchen<span class="kbd">Strg K</span></div>
+      <div class="sec">Hier bist du</div>
+      <div class="card me"><div class="path">coding4.coffee</div><div class="nm">Willkommensraum<span class="cnt" style="margin-left:auto"><div class="stack"><div class="av" style="background:#3584e4">S</div></div></span></div></div>
+      <div class="sec">Gerade los · 5 Kanäle</div>
+      <div class="card"><div class="path">socializing ›</div><div class="nm">🔊 weltraum <span class="pc">7</span><span style="margin-left:auto" class="stack"><div class="av talk" style="background:#e66100">N</div><div class="av" style="background:#1c71d8">K</div><div class="av" style="background:#9141ac">M</div><div class="av" style="background:#555">+4</div></span></div><div style="font-size:11px;color:#8ff0a4;margin-top:3px">nova spricht</div></div>
+      <div class="card"><div class="path">TheRadio.CC ›</div><div class="nm">🔊 Lobby <span style="margin-left:auto" class="stack"><div class="av talk" style="background:#c061cb">R</div></span></div><div style="font-size:11px;color:#8ff0a4;margin-top:3px">dj-rike spricht</div></div>
+      <div class="card"><div class="path">gaming ›</div><div class="nm">Live <span style="margin-left:auto" class="stack"><div class="av" style="background:#26a269">P</div></span></div></div>
+      <div class="card"><div class="path">socializing ›</div><div class="nm">kaminzimmer <span style="margin-left:auto" class="stack"><div class="av" style="background:#c64600">E</div></span></div></div>
+      <div class="card"><div class="path">socializing ›</div><div class="nm">plüschwölkchen <span style="margin-left:auto" class="stack"><div class="av" style="background:#f5c211;color:#333">F</div></span></div></div>
+      <div class="r c" style="margin-top:8px;color:#78aeed">🗂 Alle 118 Kanäle anzeigen ›</div>
+    </div>
+    <div class="vbar"><div class="btn on">🎙</div><div class="meter"><i></i></div><div class="btn">🎧</div><div class="btn">⚙</div></div>
+  </div>
+</div>
+
+<!-- 3 -->
+<div class="option" data-choice="3-schritt-fuer-schritt" onclick="toggleSelect(this)">
+  <div style="display:flex;gap:10px;align-items:center"><div class="letter">3</div><h3>Schritt für Schritt</h3></div>
+  <p class="desc">Immer nur eine Ebene, wie im Dateimanager auf dem Handy. Jeder Unterordner verrät, wer darin steckt. Mit Brotkrumen und Zurück-Pfeil. Ideal für sehr tiefe Bäume.</p>
+  <div class="side">
+    <div class="hd"><b>coding4.coffee</b><small>UDP · 18 ms · 12 online</small></div>
+    <div class="body">
+      <div class="crumb"><div class="back">‹</div>coding4.coffee › <b>socializing</b></div>
+      <div class="dr" style="background:#ffffff08"><div class="t"><b>socializing</b><small>double-click to join · 9 people inside</small></div></div>
+      <div class="sec">Unterkanäle</div>
+      <div class="dr"><span>🌌</span><div class="t"><b>weltraum</b><small>7 people · nova is talking</small></div><span class="chev"><span class="stack"><div class="av talk" style="background:#e66100">N</div><div class="av" style="background:#1c71d8">K</div><div class="av" style="background:#555">+5</div></span></span></div>
+      <div class="dr"><span>🔥</span><div class="t"><b>kaminzimmer</b><small>1 person</small></div><span class="chev"><div class="av" style="background:#c64600">E</div></span></div>
+      <div class="dr"><span>☁</span><div class="t"><b>plüschwölkchen</b><small>1 person</small></div><span class="chev"><div class="av" style="background:#f5c211;color:#333">F</div></span></div>
+      <div class="dr"><span>🏠</span><div class="t"><b>wohnung</b><small>26 rooms · empty</small></div><span class="chev">›</span></div>
+      <div class="dr"><span>🌲</span><div class="t"><b>wald</b><small>6 rooms · empty</small></div><span class="chev">›</span></div>
+      <div class="dr" style="color:#9a9aa3"><span>🗀</span><div class="t">Ajas Drogenlabor</div></div>
+      <div class="dr" style="color:#9a9aa3"><span>🗀</span><div class="t">de.alt.dummschwatz</div></div>
+      <div class="dr" style="color:#9a9aa3"><span>🗀</span><div class="t">diaspora</div></div>
+      <div class="dr" style="color:#9a9aa3"><span>🗀</span><div class="t">headset debugging</div></div>
+    </div>
+    <div class="vbar"><div class="btn on">🎙</div><div class="meter"><i></i></div><div class="btn">🎧</div><div class="btn">⚙</div></div>
+  </div>
+</div>
+
+<!-- 4 -->
+<div class="option" data-choice="4-bereiche-leiste" onclick="toggleSelect(this)">
+  <div style="display:flex;gap:10px;align-items:center"><div class="letter">4</div><h3>Bereiche-Leiste</h3></div>
+  <p class="desc">Die oberste Ebene wird zur Leiste aus Symbolen mit grüner Personenzahl, rechts nur der Baum des gewählten Bereichs. Große Server zerfallen so in handliche Stücke.</p>
+  <div class="side">
+    <div class="hd"><b>coding4.coffee</b><small>UDP · 18 ms · 12 online</small></div>
+    <div class="split">
+      <div class="rail">
+        <div class="sp" title="Willkommensraum">👋<span class="b">1</span></div>
+        <div class="sp">📻<span class="b">1</span></div>
+        <div class="sp">🎮<span class="b">1</span></div>
+        <div class="sp on">🛋<span class="b">9</span></div>
+        <div class="sp">💻</div>
+        <div class="sp">📚</div>
+        <div class="sp">🔒</div>
+        <div class="sp">💤</div>
+        <div class="sp" style="font-size:11px;color:#9a9aa3">busy</div>
+      </div>
+      <div class="railbody">
+        <div style="font-weight:800;font-size:14px;padding:4px 4px 8px">socializing</div>
+        <div class="r c">▾ 🌌 weltraum<span class="cnt"><span class="pc">7</span></span></div>
+        <div class="r" style="padding-left:22px"><div class="av talk" style="background:#e66100">N</div>nova</div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#1c71d8">K</div>kepler</div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#9141ac">M</div>mika <span class="cnt">💬</span></div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#2ec27e">J</div>juno</div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#77767b">G</div><span style="color:#aaa">gast-42</span></div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#e5a50a">O</div>orbit</div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#dc8add">L</div>luna <span class="cnt">💬</span></div>
+        <div class="r c">▾ 🔥 kaminzimmer<span class="cnt"><span class="pc">1</span></span></div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#c64600">E</div>ember</div>
+        <div class="r c">▾ ☁ plüschwölkchen<span class="cnt"><span class="pc">1</span></span></div>
+        <div class="r" style="padding-left:22px"><div class="av" style="background:#f5c211;color:#333">F</div>flausch</div>
+        <div class="r c dim">▸ 🏠 wohnung · 26</div>
+        <div class="r c dim">▸ 🌲 wald · 6</div>
+        <div class="r dim">▸ 5 more</div>
+      </div>
+    </div>
+    <div class="vbar"><div class="btn on">🎙</div><div class="meter"><i></i></div><div class="btn">🎧</div><div class="btn">⚙</div></div>
+  </div>
+</div>
+
+</div>
+
+<h2 style="margin-top:34px">Dazu, passt zu jeder Variante: Schnellsprung mit Strg+K</h2>
+<p class="subtitle">Tippen, Enter, drin. Findet Kanäle und Personen, auch tief verschachtelt.</p>
+<div class="jump">
+  <div class="q">🔍 <span>sofa</span></div>
+  <div class="jr hl"><span>🛋</span><div><mark>sofa</mark><br><small>socializing › wohnung › wohnzimmer</small></div><small style="margin-left:auto">Enter ↵</small></div>
+  <div class="jr"><span>🛋</span><div>zweier<mark>sofa</mark> <small>· 0/2</small><br><small>… › wohnzimmer › sofa</small></div></div>
+  <div class="jr"><span>🛋</span><div>dreier<mark>sofa</mark> <small>· 0/3</small><br><small>… › wohnzimmer › sofa</small></div></div>
+  <div class="jr"><span>🛋</span><div>flauschi<mark>sofa</mark><br><small>private</small></div></div>
+</div>
+<p class="subtitle" style="margin-top:10px">Die Emojis an den Kanälen wären übrigens optional: brabbel könnte sie aus bekannten Wörtern raten (gaming → 🎮, afk → 💤) oder einfach Ordner zeigen.</p>
+
+<h2 style="margin-top:34px">Kanal-Info: Bild und Beschreibung</h2>
+<p class="subtitle">Viele Kanäle haben eine Beschreibung mit Bild, „weltraum“ zum Beispiel. brabbel lädt sie bisher gar nicht (der Server schickt lange Beschreibungen nur auf Nachfrage), das baue ich mit ein. Zwei Stellen, an denen sie auftauchen könnte (beides geht auch):</p>
+<div class="options info" data-multiselect>
+  <div class="option" data-choice="info-karte" onclick="toggleSelect(this)">
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><div class="letter">I</div><h3>Info-Karte beim Klick auf ℹ</h3></div>
+    <div class="ipop">
+      <div class="stars"><i style="left:0%;top:0%;animation-delay:0.0s"></i><i style="left:37%;top:53%;animation-delay:0.3s"></i><i style="left:74%;top:21%;animation-delay:0.6s"></i><i style="left:11%;top:74%;animation-delay:0.8999999999999999s"></i><i style="left:48%;top:42%;animation-delay:1.2s"></i><i style="left:85%;top:10%;animation-delay:1.5s"></i><i style="left:22%;top:63%;animation-delay:1.7999999999999998s"></i><i style="left:59%;top:31%;animation-delay:0.0s"></i><i style="left:96%;top:84%;animation-delay:0.3s"></i><i style="left:33%;top:52%;animation-delay:0.6s"></i><i style="left:70%;top:20%;animation-delay:0.8999999999999999s"></i><i style="left:7%;top:73%;animation-delay:1.2s"></i><i style="left:44%;top:41%;animation-delay:1.5s"></i><i style="left:81%;top:9%;animation-delay:1.7999999999999998s"></i><i style="left:18%;top:62%;animation-delay:0.0s"></i><i style="left:55%;top:30%;animation-delay:0.3s"></i><i style="left:92%;top:83%;animation-delay:0.6s"></i><i style="left:29%;top:51%;animation-delay:0.8999999999999999s"></i><i style="left:66%;top:19%;animation-delay:1.2s"></i><i style="left:3%;top:72%;animation-delay:1.5s"></i><i style="left:40%;top:40%;animation-delay:1.7999999999999998s"></i><i style="left:77%;top:8%;animation-delay:0.0s"></i><i style="left:14%;top:61%;animation-delay:0.3s"></i><i style="left:51%;top:29%;animation-delay:0.6s"></i><i style="left:88%;top:82%;animation-delay:0.8999999999999999s"></i><i style="left:25%;top:50%;animation-delay:1.2s"></i><i style="left:62%;top:18%;animation-delay:1.5s"></i><i style="left:99%;top:71%;animation-delay:1.7999999999999998s"></i><i style="left:36%;top:39%;animation-delay:0.0s"></i><i style="left:73%;top:7%;animation-delay:0.3s"></i><i style="left:10%;top:60%;animation-delay:0.6s"></i><i style="left:47%;top:28%;animation-delay:0.8999999999999999s"></i><i style="left:84%;top:81%;animation-delay:1.2s"></i><i style="left:21%;top:49%;animation-delay:1.5s"></i><div class="planet"></div><div class="ring"></div><div class="ititle">🌌 weltraum</div></div>
+      <div class="ibody">
+        <p>Unendliche Weiten. Hier wird gequatscht, gechillt und manchmal auch gearbeitet. <b>Bitte Push-to-Talk</b>, wenn's laut bei dir ist.</p>
+        <div class="meta"><span>socializing › weltraum</span><span>7 people</span><span>🔗 linked with kaminzimmer</span></div>
+        <div style="display:flex;gap:8px;margin-top:10px"><div class="pill acc" style="flex:1">Join channel</div><div class="pill">Copy link</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="option" data-choice="info-banner" onclick="toggleSelect(this)">
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><div class="letter">II</div><h3>Banner über dem Chat im eigenen Kanal</h3></div>
+    <div class="chatmock">
+      <div class="ban"><div class="thumb"></div><div style="flex:1;min-width:0"><b>weltraum</b><div style="font-size:11.5px;color:#c8c8d0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Unendliche Weiten. Hier wird gequatscht, gechillt und manchmal …</div></div><span style="color:#9a9aa3">▾</span></div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;height:170px;justify-content:flex-end">
+        <div><b>nova</b> <span style="color:#9a9aa3;font-size:10px">21:04</span><br>wer hat lust auf factorio?</div>
+        <div><b>kepler</b> <span style="color:#9a9aa3;font-size:10px">21:05</span><br>ich! 🚀</div>
+      </div>
+      <div style="padding:8px 12px"><div style="height:30px;border-radius:8px;background:#ffffff12;color:#8a8a93;display:flex;align-items:center;padding:0 10px">Message weltraum</div></div>
+    </div>
+    <p class="desc" style="margin-top:8px;min-height:0">Klappt beim Klick auf ▾ die ganze Beschreibung mit Bild auf. Ist der Kanal ohne Beschreibung, gibt es keinen Banner.</p>
+  </div>
+</div>
+</div>
