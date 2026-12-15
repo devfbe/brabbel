@@ -70,6 +70,13 @@ pub enum Command {
     SetSelfMute(bool),
     /// Deafening also mutes, like upstream.
     SetSelfDeaf(bool),
+    /// Asks the server for the full descriptions and comments it withheld.
+    RequestBlob {
+        channels: Vec<u32>,
+        users: Vec<u32>,
+    },
+    /// Registers the own certificate on the server.
+    Register,
     Disconnect,
 }
 

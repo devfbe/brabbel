@@ -1,12 +1,13 @@
 //! Integration tests against a real `mumble-server` (skipped when it is not on PATH).
 
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 
 use brabbel_protocol::{TARGET_NORMAL, TARGET_SERVER_LOOPBACK};
 use brabbel_session::{
-    Command, ConnectConfig, Event, Identity, OutgoingAudio, RejectType, Session, SessionError,
-    TextTarget,
+    Channel, Command, ConnectConfig, Event, Identity, OutgoingAudio, RejectType, Session,
+    SessionError, TextTarget,
 };
 use bytes::Bytes;
 use tokio::process::{Child, Command as Process};
@@ -29,6 +30,15 @@ fn free_port() -> u16 {
 }
 
 async fn start_server(password: Option<&str>) -> Option<Server> {
+    start_server_with(password, None).await
+}
+
+/// Starts a server; `channel_description` is stored as the description of a
+/// channel with id 1 (the harness cannot set one over the protocol).
+async fn start_server_with(
+    password: Option<&str>,
+    channel_description: Option<&str>,
+) -> Option<Server> {
     if std::process::Command::new("mumble-server")
         .arg("--version")
         .stdout(Stdio::null())
@@ -42,34 +52,60 @@ async fn start_server(password: Option<&str>) -> Option<Server> {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let ini = dir.path().join("server.ini");
+    let db = dir.path().join("db.sqlite");
     std::fs::write(
         &ini,
         format!(
             "database={db}\nhost=127.0.0.1\nport={port}\nwelcometext=hello brabbel\nserverpassword={pw}\nlogfile={log}\n",
-            db = dir.path().join("db.sqlite").display(),
+            db = db.display(),
             pw = password.unwrap_or(""),
             log = dir.path().join("server.log").display(),
         ),
     )
     .unwrap();
-    let child = Process::new("mumble-server")
+    if let Some(description) = channel_description {
+        // Let the server create its schema, then add the channel and restart.
+        let mut first = spawn_server(&ini);
+        wait_for_port(port).await;
+        first.kill().await.unwrap();
+        let sql = format!(
+            "INSERT INTO channels VALUES (1, 1, 0, 'Described', 1); \
+             INSERT INTO channel_info VALUES (1, 1, 0, '{description}');"
+        );
+        let status = std::process::Command::new("sqlite3")
+            .arg(&db)
+            .arg(sql)
+            .status()
+            .expect("sqlite3 is needed to seed channel descriptions");
+        assert!(status.success());
+    }
+    let child = spawn_server(&ini);
+    wait_for_port(port).await;
+    Some(Server {
+        _child: child,
+        _dir: dir,
+        port,
+    })
+}
+
+fn spawn_server(ini: &std::path::Path) -> Child {
+    Process::new("mumble-server")
         .args(["-fg", "-ini"])
-        .arg(&ini)
+        .arg(ini)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+async fn wait_for_port(port: u16) {
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_ok()
         {
-            return Some(Server {
-                _child: child,
-                _dir: dir,
-                port,
-            });
+            return;
         }
         sleep(Duration::from_millis(100)).await;
     }
@@ -99,6 +135,12 @@ async fn wait_for<T>(session: &mut Session, mut f: impl FnMut(&Event) -> Option<
 /// Connects, accepting the server certificate on first use. Returns the session
 /// and the own session id.
 async fn connect(server: &Server, name: &str) -> (Session, u32) {
+    let (session, own, _) = connect_collecting(server, name).await;
+    (session, own)
+}
+
+/// Like [`connect`], also returning the channels announced during the initial sync.
+async fn connect_collecting(server: &Server, name: &str) -> (Session, u32, BTreeMap<u32, Channel>) {
     let mut config = ConnectConfig::new("127.0.0.1", server.port, name);
     config.identity = Some(Identity::generate(name).unwrap());
     let rt = tokio::runtime::Handle::current();
@@ -114,7 +156,12 @@ async fn connect(server: &Server, name: &str) -> (Session, u32) {
 
     config.pinned_fingerprint = Some(fingerprint);
     let mut session = brabbel_session::start(config, &rt);
+    let mut channels = BTreeMap::new();
     let own = wait_for(&mut session, |e| match e {
+        Event::ChannelUpdated(c) => {
+            channels.insert(c.id, c.clone());
+            None
+        }
         Event::Connected {
             own_session,
             welcome_text,
@@ -128,7 +175,7 @@ async fn connect(server: &Server, name: &str) -> (Session, u32) {
         _ => None,
     })
     .await;
-    (session, own)
+    (session, own, channels)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -310,4 +357,41 @@ async fn changed_certificate_is_reported() {
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_channel_description_is_fetched_on_request() {
+    let description = "d".repeat(300);
+    let Some(server) = start_server_with(None, Some(&description)).await else {
+        return;
+    };
+    let (mut session, _, channels) = connect_collecting(&server, "reader").await;
+    assert!(channels[&1].description_pending());
+    session.handle.send(Command::RequestBlob {
+        channels: vec![1],
+        users: vec![],
+    });
+    let text = wait_for(&mut session, |e| match e {
+        Event::ChannelUpdated(c) if c.id == 1 && !c.description.is_empty() => {
+            Some(c.description.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(text, description);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_assigns_a_user_id() {
+    let Some(server) = start_server(None).await else {
+        return;
+    };
+    let (mut session, own) = connect(&server, "newcomer").await;
+    session.handle.send(Command::Register);
+    let user_id = wait_for(&mut session, |e| match e {
+        Event::UserUpdated(u) if u.session == own => u.user_id,
+        _ => None,
+    })
+    .await;
+    assert!(user_id > 0);
 }

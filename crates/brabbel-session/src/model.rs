@@ -12,6 +12,8 @@ pub struct Channel {
     pub parent: Option<u32>,
     pub name: String,
     pub description: String,
+    /// SHA-1 of the description when the server withheld a long one.
+    pub description_hash: Option<Vec<u8>>,
     pub position: i32,
     pub temporary: bool,
     pub max_users: u32,
@@ -33,9 +35,25 @@ pub struct User {
     pub priority_speaker: bool,
     pub recording: bool,
     pub comment: String,
+    /// SHA-1 of the comment when the server withheld a long one.
+    pub comment_hash: Option<Vec<u8>>,
+    /// Certificate hash (lowercase hex as sent), if the user has a certificate.
+    pub hash: Option<String>,
+}
+
+impl Channel {
+    /// The server announced a description it has not sent yet.
+    pub fn description_pending(&self) -> bool {
+        self.description_hash.is_some() && self.description.is_empty()
+    }
 }
 
 impl User {
+    /// The server announced a comment it has not sent yet.
+    pub fn comment_pending(&self) -> bool {
+        self.comment_hash.is_some() && self.comment.is_empty()
+    }
+
     /// Whether the server will forward audio from this user.
     pub fn can_speak(&self) -> bool {
         !(self.mute || self.suppress || self.self_mute)
@@ -81,6 +99,12 @@ impl ServerModel {
         }
         if let Some(description) = &msg.description {
             channel.description.clone_from(description);
+        }
+        if let Some(hash) = &msg.description_hash {
+            if channel.description_hash.as_deref() != Some(&hash[..]) {
+                channel.description.clear();
+            }
+            channel.description_hash = Some(hash.to_vec());
         }
         if let Some(position) = msg.position {
             channel.position = position;
@@ -141,8 +165,17 @@ impl ServerModel {
             priority_speaker,
             recording
         );
+        if let Some(hash) = &msg.comment_hash {
+            if user.comment_hash.as_deref() != Some(&hash[..]) {
+                user.comment.clear();
+            }
+            user.comment_hash = Some(hash.to_vec());
+        }
         if let Some(comment) = &msg.comment {
             user.comment.clone_from(comment);
+        }
+        if let Some(hash) = &msg.hash {
+            user.hash = Some(hash.clone());
         }
         self.users.get(&session)
     }
@@ -259,6 +292,64 @@ mod tests {
         assert_eq!(user.user_id, None);
         assert!(user.self_mute);
         assert!(!user.can_speak());
+    }
+
+    #[test]
+    fn description_hash_is_kept_and_cleared_text_on_change() {
+        let mut model = ServerModel::default();
+        let state = |hash: Option<&[u8]>, text: Option<&str>| tcp::ChannelState {
+            channel_id: Some(1),
+            description_hash: hash.map(bytes::Bytes::copy_from_slice),
+            description: text.map(str::to_owned),
+            ..Default::default()
+        };
+        let c = model
+            .apply_channel_state(&state(Some(b"h1"), None))
+            .unwrap();
+        assert!(c.description_pending());
+        let c = model.apply_channel_state(&state(None, Some("x"))).unwrap();
+        assert_eq!(c.description, "x");
+        assert!(!c.description_pending());
+        let c = model
+            .apply_channel_state(&state(Some(b"h2"), None))
+            .unwrap();
+        assert_eq!(c.description, "");
+        assert!(c.description_pending());
+        model.apply_channel_state(&state(None, Some("y")));
+        let c = model
+            .apply_channel_state(&state(Some(b"h2"), None))
+            .unwrap();
+        assert_eq!(c.description, "y");
+        assert!(!c.description_pending());
+    }
+
+    #[test]
+    fn comment_and_cert_hash_are_tracked() {
+        let mut model = ServerModel::default();
+        let state = |hash: Option<&[u8]>, text: Option<&str>| tcp::UserState {
+            session: Some(1),
+            comment_hash: hash.map(bytes::Bytes::copy_from_slice),
+            comment: text.map(str::to_owned),
+            ..Default::default()
+        };
+        let u = model.apply_user_state(&state(Some(b"h1"), None)).unwrap();
+        assert!(u.comment_pending());
+        let u = model.apply_user_state(&state(None, Some("x"))).unwrap();
+        assert_eq!(u.comment, "x");
+        assert!(!u.comment_pending());
+        let u = model.apply_user_state(&state(Some(b"h2"), None)).unwrap();
+        assert!(u.comment.is_empty() && u.comment_pending());
+        model.apply_user_state(&state(None, Some("y")));
+        let u = model.apply_user_state(&state(Some(b"h2"), None)).unwrap();
+        assert_eq!(u.comment, "y");
+        let u = model
+            .apply_user_state(&tcp::UserState {
+                session: Some(1),
+                hash: Some("ab12".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(u.hash.as_deref(), Some("ab12"));
     }
 
     #[test]

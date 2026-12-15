@@ -548,6 +548,22 @@ impl Connection {
                 }
                 self.send(state).await
             }
+            Command::RequestBlob { channels, users } => {
+                self.send(tcp::RequestBlob {
+                    channel_description: channels,
+                    session_comment: users,
+                    ..Default::default()
+                })
+                .await
+            }
+            Command::Register => {
+                self.send(tcp::UserState {
+                    session: Some(session),
+                    user_id: Some(0),
+                    ..Default::default()
+                })
+                .await
+            }
             Command::Disconnect => Ok(()),
         }
     }
