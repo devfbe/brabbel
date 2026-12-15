@@ -60,8 +60,6 @@ pub struct Config {
 }
 
 impl Config {
-    // Consumed by the preferences UI in a later task.
-    #[allow(dead_code)]
     /// Stores `prefs` for a certificate hash; default prefs remove the entry.
     pub fn set_user_prefs(&mut self, hash: &str, mut prefs: UserPrefs) {
         prefs.volume = prefs.volume.clamp(0.0, 2.0);
@@ -125,7 +123,6 @@ impl Default for UserPrefs {
 }
 
 impl UserPrefs {
-    #[allow(dead_code)]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

@@ -13,7 +13,9 @@ use super::chat::{ChatAction, ChatView};
 use super::push_to_talk::ShortcutState;
 use super::tree::{self, TreeView};
 use super::tree_rows::{self, OnInfo, OnToggle, RowContext};
-use crate::store::{AudioSettings, ServerEntry, TreeFilter};
+use super::user_card::{self, UserCard, UserCardInfo};
+use super::user_prefs::UserPrefsBook;
+use crate::store::{AudioSettings, ServerEntry, TreeFilter, UserPrefs};
 use brabbel_session::TextTarget;
 
 /// Mapping from the sensitivity slider (dB) to the level bar (0..1).
@@ -28,6 +30,13 @@ pub enum SessionAction {
         html: String,
     },
     OpenPrivateChat(u32),
+    /// A user row was clicked.
+    OpenUserCard(u32),
+    /// The user card changed the settings of a user.
+    SetUserPrefs {
+        session: u32,
+        prefs: UserPrefs,
+    },
     ShowError(String),
     SetMute(bool),
     SetDeaf(bool),
@@ -70,6 +79,10 @@ pub struct SessionPage {
     /// Server host and port, for channel links.
     address: Rc<RefCell<(String, u16)>>,
     info_card: Rc<RefCell<Option<(u32, ChannelCard)>>>,
+    user_card: RefCell<Option<UserCard>>,
+    /// Hosts the cards, so they survive tree rebuilds.
+    sidebar_body: gtk::Box,
+    on_action: Rc<dyn Fn(SessionAction)>,
     on_toggle: OnToggle,
     on_info: OnInfo,
     /// Suppresses action callbacks while the page updates its own widgets.
@@ -239,6 +252,7 @@ impl SessionPage {
         let on_info: OnInfo = {
             let (address, info_card) = (address.clone(), info_card.clone());
             let action = on_action.clone();
+            let sidebar_body = sidebar_body.clone();
             Rc::new(move |id, mut info: ChannelInfo, button: &gtk::Button| {
                 let path: Vec<&str> = info.path.iter().map(String::as_str).collect();
                 let (host, port) = &*address.borrow();
@@ -274,6 +288,9 @@ impl SessionPage {
             unfolded: Rc::new(RefCell::new(HashSet::new())),
             address,
             info_card,
+            user_card: RefCell::new(None),
+            sidebar_body,
+            on_action: Rc::new(on_action.clone()),
             on_toggle,
             on_info,
             updating,
@@ -301,15 +318,12 @@ impl SessionPage {
                 action(SessionAction::Unfold(first));
                 return;
             }
-            let action_for_row = if let Some(id) = name.strip_prefix("channel-") {
-                id.parse().ok().map(SessionAction::JoinChannel)
-            } else {
-                name.strip_prefix("user-")
-                    .and_then(|id| id.parse().ok())
-                    .map(SessionAction::OpenPrivateChat)
-            };
-            if let Some(row_action) = action_for_row {
-                action(row_action);
+            if let Some(id) = name.strip_prefix("user-").and_then(|id| id.parse().ok()) {
+                action(SessionAction::OpenUserCard(id));
+                return;
+            }
+            if let Some(id) = name.strip_prefix("channel-").and_then(|id| id.parse().ok()) {
+                action(SessionAction::JoinChannel(id));
                 if split_view.is_collapsed() {
                     split_view.set_show_sidebar(false);
                 }
@@ -409,6 +423,7 @@ impl SessionPage {
         self.unfolded.borrow_mut().clear();
         *self.address.borrow_mut() = (server.host.clone(), server.port);
         self.close_channel_info();
+        self.close_user_card();
         self.updating.set(true);
         self.with_people
             .set_active(filter == TreeFilter::WithPeople);
@@ -540,6 +555,63 @@ impl SessionPage {
         }
     }
 
+    /// Opens the card of a user, replacing any open card.
+    pub fn show_user_card(&self, info: UserCardInfo) {
+        self.close_user_card();
+        let session = info.session;
+        let (prefs_action, message_action) = (self.on_action.clone(), self.on_action.clone());
+        let split = self.split.clone();
+        let card = user_card::show(
+            &self.sidebar_body,
+            info,
+            move |prefs| prefs_action(SessionAction::SetUserPrefs { session, prefs }),
+            move || {
+                if split.is_collapsed() {
+                    split.set_show_sidebar(false);
+                }
+                message_action(SessionAction::OpenPrivateChat(session));
+            },
+        );
+        self.point_user_card(&card);
+        *self.user_card.borrow_mut() = Some(card);
+    }
+
+    /// Shows a comment that arrived in the open card of `session`.
+    pub fn update_user_comment(&self, session: u32, comment: &str) {
+        if let Some(card) = self.user_card.borrow().as_ref()
+            && card.session() == session
+            && card.is_open()
+        {
+            card.set_comment(comment);
+        }
+    }
+
+    pub fn is_user_card_open(&self, session: u32) -> bool {
+        self.user_card
+            .borrow()
+            .as_ref()
+            .is_some_and(|card| card.session() == session && card.is_open())
+    }
+
+    pub fn close_user_card(&self) {
+        if let Some(card) = self.user_card.borrow_mut().take() {
+            card.close();
+        }
+    }
+
+    /// Points a card at the row of its user, if the tree has one.
+    fn point_user_card(&self, card: &UserCard) {
+        let name = format!("user-{}", card.session());
+        let mut child = self.tree.first_child();
+        while let Some(row) = child {
+            if row.widget_name() == name {
+                card.point_at(&row);
+                return;
+            }
+            child = row.next_sibling();
+        }
+    }
+
     /// Rebuilds the channel tree.
     pub fn rebuild_tree(
         &self,
@@ -547,6 +619,7 @@ impl SessionPage {
         own: Option<u32>,
         talking: &HashSet<u32>,
         filter: TreeFilter,
+        prefs: &UserPrefsBook,
     ) {
         let scroll = self
             .tree
@@ -568,6 +641,7 @@ impl SessionPage {
             model,
             own,
             talking,
+            prefs,
             on_toggle: &self.on_toggle,
             on_info: &self.on_info,
         };
@@ -584,6 +658,9 @@ impl SessionPage {
             self.tree.append(&widget);
         }
         drop(avatars);
+        if let Some(card) = self.user_card.borrow().as_ref() {
+            self.point_user_card(card);
+        }
 
         if let Some(value) = scroll {
             let tree = self.tree.clone();

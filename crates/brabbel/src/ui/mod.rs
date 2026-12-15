@@ -10,6 +10,8 @@ mod server_list;
 mod session;
 mod tree;
 mod tree_rows;
+mod user_card;
+mod user_prefs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -26,10 +28,12 @@ use brabbel_session::{
 use gtk::{gio, glib};
 
 use crate::html::to_plain_text;
-use crate::store::{Config, ServerEntry, Store};
+use crate::store::{Config, ServerEntry, Store, UserPrefs};
 use push_to_talk::{PortalEvent, PushToTalkPortal};
 use server_list::{ServerAction, ServerListPage};
 use session::{SessionAction, SessionPage};
+use user_card::UserCardInfo;
+use user_prefs::{UserPrefsBook, effective_gain};
 
 const METER_INTERVAL: Duration = Duration::from_millis(33);
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -56,6 +60,8 @@ struct Connection {
     descriptions: HashMap<Vec<u8>, String>,
     /// Channels whose description was requested and has not arrived yet.
     description_requests: HashSet<u32>,
+    /// Users whose comment was requested and has not arrived yet.
+    comment_requests: HashSet<u32>,
 }
 
 impl Connection {
@@ -84,6 +90,7 @@ pub struct App {
     session: Rc<SessionPage>,
     store: Store,
     config: RefCell<Config>,
+    user_prefs: RefCell<UserPrefsBook>,
     identity: Option<Identity>,
     runtime: tokio::runtime::Handle,
     controls: Arc<AudioControls>,
@@ -101,6 +108,7 @@ impl App {
         controls.set_threshold_db(config.audio.threshold_db);
         controls.set_noise_suppression(config.audio.noise_suppression);
         controls.set_transmit_mode(transmit_mode(config.audio.push_to_talk));
+        let user_prefs = RefCell::new(UserPrefsBook::new(&config.user_prefs));
         let identity = match store.load_or_create_identity() {
             Ok(identity) => Some(identity),
             Err(err) => {
@@ -146,6 +154,7 @@ impl App {
                 session,
                 store,
                 config: RefCell::new(config),
+                user_prefs,
                 identity,
                 runtime,
                 controls,
@@ -338,6 +347,7 @@ impl App {
         self.controls.set_muted(false);
         self.controls.set_deafened(false);
         self.controls.set_loopback(false);
+        self.forget_session_prefs();
         let audio = self.config.borrow().audio.clone();
         let filter = self.config.borrow().tree_filter;
         self.session.reset(&entry, &audio, filter);
@@ -360,6 +370,7 @@ impl App {
             tree_dirty: true,
             descriptions: HashMap::new(),
             description_requests: HashSet::new(),
+            comment_requests: HashSet::new(),
         });
 
         let mut events = session.events;
@@ -380,6 +391,8 @@ impl App {
         // Events of the old session are ignored from now on.
         self.generation.set(self.generation.get() + 1);
         self.session.close_channel_info();
+        self.session.close_user_card();
+        self.forget_session_prefs();
         if let Some(conn) = self.conn.borrow_mut().take() {
             conn.handle.send(Command::Disconnect);
             // Dropping the engine stops the audio threads.
@@ -413,6 +426,10 @@ impl App {
                 let own_channel = conn.own_channel();
                 if let Some(user) = conn.model.remove_user(session) {
                     conn.talking.remove(&session);
+                    conn.comment_requests.remove(&session);
+                    if self.session.is_user_card_open(session) {
+                        self.session.close_user_card();
+                    }
                     conn.tree_dirty = true;
                     if own_channel == Some(user.channel_id) {
                         let suffix = reason
@@ -432,6 +449,9 @@ impl App {
                 message,
                 ..
             } => {
+                if self.sender_hidden(actor) {
+                    return;
+                }
                 let sender = self
                     .conn
                     .borrow()
@@ -578,6 +598,24 @@ impl App {
         let previous = conn.model.users.insert(user.session, user.clone());
         conn.tree_dirty = true;
 
+        if Some(user.session) != conn.own {
+            let gain = effective_gain(&self.user_prefs.borrow().get(&user));
+            self.controls.set_user_gain(user.session, gain);
+        }
+        let comment_changed = previous
+            .as_ref()
+            .is_some_and(|p| p.comment_hash != user.comment_hash || p.comment != user.comment);
+        let comment = if !user.comment_pending() && conn.comment_requests.remove(&user.session) {
+            Some(user.comment.clone())
+        } else if comment_changed && self.session.is_user_card_open(user.session) {
+            comment_or_request(conn, &user)
+        } else {
+            None
+        };
+        if let Some(comment) = comment {
+            self.session.update_user_comment(user.session, &comment);
+        }
+
         if Some(user.session) == conn.own {
             conn.muted = user.self_mute;
             conn.deafened = user.self_deaf;
@@ -619,6 +657,8 @@ impl App {
         };
         drop(conn.engine);
         self.session.close_channel_info();
+        self.session.close_user_card();
+        self.forget_session_prefs();
         self.servers.borrow().set_connecting(None);
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");
@@ -699,6 +739,62 @@ impl App {
         }
     }
 
+    /// Ends the per-session settings: gains in the mixer and the settings of
+    /// users without a certificate.
+    fn forget_session_prefs(&self) {
+        self.controls.clear_user_gains();
+        self.user_prefs.borrow_mut().clear_session();
+    }
+
+    /// Whether the user who sent a message has chat messages hidden.
+    fn sender_hidden(&self, actor: Option<u32>) -> bool {
+        let conn = self.conn.borrow();
+        actor
+            .and_then(|a| conn.as_ref()?.model.users.get(&a))
+            .is_some_and(|user| self.user_prefs.borrow().get(user).hide_messages)
+    }
+
+    fn open_user_card(&self, session: u32) {
+        let info = {
+            let mut conn = self.conn.borrow_mut();
+            let Some(conn) = conn.as_mut() else { return };
+            let Some(user) = conn.model.users.get(&session).cloned() else {
+                return;
+            };
+            let channel = conn.model.channels.get(&user.channel_id);
+            UserCardInfo {
+                session,
+                name: user.name.clone(),
+                registered: user.hash.is_some(),
+                channel: match channel {
+                    Some(c) if c.name.is_empty() && c.parent.is_none() => "Root".to_string(),
+                    Some(c) => c.name.clone(),
+                    None => String::new(),
+                },
+                own: conn.own == Some(session),
+                prefs: self.user_prefs.borrow().get(&user),
+                comment: comment_or_request(conn, &user),
+            }
+        };
+        self.session.show_user_card(info);
+    }
+
+    fn set_user_prefs(self: &Rc<Self>, session: u32, prefs: UserPrefs) {
+        let user = {
+            let conn = self.conn.borrow();
+            conn.as_ref()
+                .and_then(|c| c.model.users.get(&session).cloned())
+        };
+        let Some(user) = user else { return };
+        self.controls.set_user_gain(session, effective_gain(&prefs));
+        let persisted = self.user_prefs.borrow_mut().set(&user, prefs);
+        if let Some((hash, prefs)) = persisted {
+            self.config.borrow_mut().set_user_prefs(&hash, prefs);
+            self.save_config_later();
+        }
+        self.mark_tree_dirty();
+    }
+
     // Session view actions
 
     fn on_session_action(self: &Rc<Self>, action: SessionAction) {
@@ -717,6 +813,8 @@ impl App {
                     self.session.chat.open_private(session, &name);
                 }
             }
+            SessionAction::OpenUserCard(session) => self.open_user_card(session),
+            SessionAction::SetUserPrefs { session, prefs } => self.set_user_prefs(session, prefs),
             SessionAction::ShowError(text) => self.toast(&text),
             SessionAction::SetMute(muted) => {
                 self.controls.set_muted(muted);
@@ -882,10 +980,30 @@ impl App {
         if conn.tree_dirty && conn.model.channels.contains_key(&0) {
             conn.tree_dirty = false;
             let filter = self.config.borrow().tree_filter;
-            self.session
-                .rebuild_tree(&conn.model, conn.own, &conn.talking, filter);
+            self.session.rebuild_tree(
+                &conn.model,
+                conn.own,
+                &conn.talking,
+                filter,
+                &self.user_prefs.borrow(),
+            );
         }
     }
+}
+
+/// The comment of `user` if the model has it; otherwise asks the server once
+/// and returns `None`.
+fn comment_or_request(conn: &mut Connection, user: &brabbel_session::User) -> Option<String> {
+    if !user.comment_pending() {
+        return Some(user.comment.clone());
+    }
+    if conn.comment_requests.insert(user.session) {
+        conn.handle.send(Command::RequestBlob {
+            channels: Vec::new(),
+            users: vec![user.session],
+        });
+    }
+    None
 }
 
 fn transmit_mode(push_to_talk: bool) -> TransmitMode {

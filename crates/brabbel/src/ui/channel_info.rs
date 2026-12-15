@@ -16,7 +16,7 @@ const HEADER_HEIGHT: i32 = 120;
 /// Longer descriptions scroll.
 const MAX_DESCRIPTION_HEIGHT: i32 = 320;
 /// Pictures decoded on the main thread are slow; the card shows only a few.
-const MAX_PICTURES: usize = 4;
+pub(super) const MAX_PICTURES: usize = 4;
 
 /// What the card shows about a channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,23 +237,7 @@ impl ChannelCard {
             if blocks.is_empty() {
                 description.append(&dim_label("No description."));
             }
-            for block in blocks {
-                match block {
-                    Block::Markup(markup) => {
-                        let label = chat::markup_label(&markup);
-                        // A selectable label would take the focus and select
-                        // all text when the card opens.
-                        label.set_selectable(false);
-                        description.append(&label);
-                    }
-                    Block::Image(bytes) => description.append(&chat::picture(&bytes)),
-                }
-            }
-            match hidden {
-                0 => {}
-                1 => description.append(&dim_label("1 more picture")),
-                n => description.append(&dim_label(&format!("{n} more pictures"))),
-            }
+            append_blocks(&description, blocks, hidden);
         });
     }
 
@@ -283,8 +267,29 @@ impl ChannelCard {
     }
 }
 
+/// Adds rendered rich text to `container`; `hidden` pictures were dropped.
+pub(super) fn append_blocks(container: &gtk::Box, blocks: Vec<Block>, hidden: usize) {
+    for block in blocks {
+        match block {
+            Block::Markup(markup) => {
+                let label = chat::markup_label(&markup);
+                // A selectable label would take the focus and select
+                // all text when the card opens.
+                label.set_selectable(false);
+                container.append(&label);
+            }
+            Block::Image(bytes) => container.append(&chat::picture(&bytes)),
+        }
+    }
+    match hidden {
+        0 => {}
+        1 => container.append(&dim_label("1 more picture")),
+        n => container.append(&dim_label(&format!("{n} more pictures"))),
+    }
+}
+
 /// Keeps the text and the first `max` pictures; returns how many were dropped.
-fn limit_pictures(blocks: Vec<Block>, max: usize) -> (Vec<Block>, usize) {
+pub(super) fn limit_pictures(blocks: Vec<Block>, max: usize) -> (Vec<Block>, usize) {
     let mut pictures = 0;
     let kept = blocks
         .into_iter()
@@ -333,7 +338,7 @@ fn picture_header(name: &str, texture: &gtk::gdk::Texture) -> gtk::Widget {
     overlay.upcast()
 }
 
-fn dim_label(text: &str) -> gtk::Label {
+pub(super) fn dim_label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -341,7 +346,7 @@ fn dim_label(text: &str) -> gtk::Label {
         .build()
 }
 
-fn clear(container: &gtk::Box) {
+pub(super) fn clear(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }

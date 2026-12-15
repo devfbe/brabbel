@@ -9,6 +9,7 @@ use brabbel_session::{Channel, ServerModel, User};
 use super::avatar;
 use super::channel_info::ChannelInfo;
 use super::tree::{Expand, Row};
+use super::user_prefs::UserPrefsBook;
 
 /// Indentation per tree level in pixels.
 const INDENT: i32 = 14;
@@ -23,6 +24,9 @@ const MIN_NAME_CHARS: usize = 10;
 /// Ships with brabbel: Adwaita has no chain icon.
 const LINK_ICON: &str = "io.github.devfbe.Brabbel-channel-link-symbolic";
 
+/// No crossed speech bubble in Adwaita; the crossed bell says the same.
+const HIDDEN_ICON: &str = "notifications-disabled-symbolic";
+
 /// Called when a channel's disclosure button is clicked: channel id, open now.
 pub type OnToggle = Rc<dyn Fn(u32, bool)>;
 /// Called when a channel's ℹ button is clicked.
@@ -32,6 +36,7 @@ pub struct RowContext<'a> {
     pub model: &'a ServerModel,
     pub own: Option<u32>,
     pub talking: &'a HashSet<u32>,
+    pub prefs: &'a UserPrefsBook,
     pub on_toggle: &'a OnToggle,
     pub on_info: &'a OnInfo,
 }
@@ -178,18 +183,24 @@ fn user_row(user: &User, depth: usize, ctx: &RowContext) -> (gtk::ListBoxRow, gt
     if user.recording {
         line.append(&icon("media-record-symbolic", "Recording"));
     }
+    let prefs = ctx.prefs.get(user);
+    if prefs.muted {
+        line.append(&icon("audio-volume-muted-symbolic", "Muted for you"));
+    } else if (prefs.volume - 1.0).abs() > f32::EPSILON {
+        line.append(&dim_label(&volume_text(prefs.volume)));
+    }
+    if prefs.hide_messages {
+        line.append(&icon(HIDDEN_ICON, "Chat messages hidden"));
+    }
     if !user.comment.is_empty() || user.comment_hash.is_some() {
         line.append(&icon("user-info-symbolic", "Has a comment"));
     }
 
     let row = gtk::ListBoxRow::builder()
         .child(&line)
-        .activatable(!is_own)
         .name(format!("user-{}", user.session))
+        .tooltip_text("Click for details")
         .build();
-    if !is_own {
-        row.set_tooltip_text(Some("Click to send a private message"));
-    }
     (row, avatar)
 }
 
@@ -282,6 +293,11 @@ fn dim_label(text: &str) -> gtk::Label {
         .build()
 }
 
+/// The tree text for a user's volume, e.g. `60 %`.
+fn volume_text(volume: f32) -> String {
+    format!("{:.0} %", volume * 100.0)
+}
+
 fn row_box(depth: usize) -> gtk::Box {
     gtk::Box::builder()
         .spacing(SPACING)
@@ -292,4 +308,13 @@ fn row_box(depth: usize) -> gtk::Box {
 /// Left margin for a tree row, capped so absurdly deep trees stay usable.
 fn indent(depth: usize) -> i32 {
     INDENT * depth.min(12) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn volume_is_shown_in_percent() {
+        assert_eq!(super::volume_text(0.6), "60 %");
+        assert_eq!(super::volume_text(2.0), "200 %");
+    }
 }
