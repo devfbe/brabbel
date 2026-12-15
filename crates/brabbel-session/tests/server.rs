@@ -1,6 +1,7 @@
 //! Integration tests against a real `mumble-server` (skipped when it is not on PATH).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -50,23 +51,9 @@ async fn start_server_with(
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let ini = dir.path().join("server.ini");
-    let db = dir.path().join("db.sqlite");
-    std::fs::write(
-        &ini,
-        format!(
-            "database={db}\nhost=127.0.0.1\nport={port}\nwelcometext=hello brabbel\nserverpassword={pw}\nlogfile={log}\n",
-            db = db.display(),
-            pw = password.unwrap_or(""),
-            log = dir.path().join("server.log").display(),
-        ),
-    )
-    .unwrap();
     if let Some(description) = channel_description {
         // Let the server create its schema, then add the channel and restart.
-        let mut first = spawn_server(&ini);
-        wait_for_port(port).await;
+        let (mut first, _) = launch(dir.path(), password).await;
         first.kill().await.unwrap();
         let sql = format!(
             "INSERT INTO channels (server_id, channel_id, parent_id, name, inheritacl) \
@@ -76,14 +63,13 @@ async fn start_server_with(
             description.replace('\'', "''")
         );
         let status = std::process::Command::new("sqlite3")
-            .arg(&db)
+            .arg(dir.path().join("db.sqlite"))
             .arg(sql)
             .status()
             .expect("sqlite3 is needed to seed channel descriptions");
         assert!(status.success());
     }
-    let child = spawn_server(&ini);
-    wait_for_port(port).await;
+    let (child, port) = launch(dir.path(), password).await;
     Some(Server {
         _child: child,
         _dir: dir,
@@ -91,28 +77,63 @@ async fn start_server_with(
     })
 }
 
-fn spawn_server(ini: &std::path::Path) -> Child {
+/// Starts a server with its database in `dir` on a free port. Another
+/// process can take the port between choosing and binding it, so a server
+/// that could not bind is stopped and started again on another port.
+async fn launch(dir: &Path, password: Option<&str>) -> (Child, u16) {
+    for attempt in 0..5 {
+        let port = free_port();
+        let ini = dir.join("server.ini");
+        let log = dir.join(format!("server-{attempt}.log"));
+        std::fs::write(
+            &ini,
+            format!(
+                "database={db}\nhost=127.0.0.1\nport={port}\nwelcometext=hello brabbel\nserverpassword={pw}\n",
+                db = dir.join("db.sqlite").display(),
+                pw = password.unwrap_or(""),
+            ),
+        )
+        .unwrap();
+        let mut child = spawn_server(&ini, &log);
+        if wait_until_listening(&mut child, &log).await {
+            return (child, port);
+        }
+        child.kill().await.unwrap();
+    }
+    panic!("mumble-server did not start");
+}
+
+/// Starts a server in the foreground, which logs to `log` instead of the
+/// ini's log file.
+fn spawn_server(ini: &Path, log: &Path) -> Child {
+    let log = std::fs::File::create(log).unwrap();
     Process::new("mumble-server")
         .args(["-fg", "-ini"])
         .arg(ini)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
         .kill_on_drop(true)
         .spawn()
         .unwrap()
 }
 
-async fn wait_for_port(port: u16) {
+/// Waits for the server's own log to say that it listens, rather than for
+/// any listener on the port; false if it could not bind or exited.
+async fn wait_until_listening(child: &mut Child, log: &Path) -> bool {
+    let failed = |log: &str| log.contains("TCP Listen on") || log.contains("Failed to bind UDP");
     for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            return;
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if failed(&text) || child.try_wait().unwrap().is_some() {
+            return false;
+        }
+        if text.contains("Server listening on") {
+            // The UDP socket is bound right after the TCP listener.
+            sleep(Duration::from_millis(200)).await;
+            return !failed(&std::fs::read_to_string(log).unwrap_or_default());
         }
         sleep(Duration::from_millis(100)).await;
     }
-    panic!("mumble-server did not start");
+    false
 }
 
 async fn next_event(session: &mut Session) -> Event {
