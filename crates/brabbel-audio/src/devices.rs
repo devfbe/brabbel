@@ -57,7 +57,9 @@ pub fn classify(props: &dyn Fn(&str) -> Option<String>) -> Option<AudioDevice> {
 }
 
 /// Finds the device a stored choice refers to: an exact `node.name` match of
-/// the same kind, else the first of the same kind with the stored `device.name`.
+/// the same kind, else the only node of the same kind with the stored
+/// `device.name`. Several such nodes (sinks of one card) match none, since
+/// any of them could be the wrong one.
 pub fn resolve<'a>(
     kind: DeviceKind,
     node: &str,
@@ -67,7 +69,9 @@ pub fn resolve<'a>(
     let of_kind = || devices.iter().filter(|d| d.kind == kind);
     of_kind().find(|d| d.node_name == node).or_else(|| {
         let device = device?;
-        of_kind().find(|d| d.device_name.as_deref() == Some(device))
+        let mut same_device = of_kind().filter(|d| d.device_name.as_deref() == Some(device));
+        let only = same_device.next()?;
+        same_device.next().is_none().then_some(only)
     })
 }
 
@@ -397,6 +401,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.node_name, "bluez_output.AA.a2dp-sink");
+    }
+
+    #[test]
+    fn device_name_shared_by_two_sinks_matches_neither() {
+        let list = [
+            dev(
+                DeviceKind::Output,
+                "alsa_output.pci.analog-stereo",
+                Some("alsa_card.pci"),
+            ),
+            dev(
+                DeviceKind::Output,
+                "alsa_output.pci.hdmi-stereo",
+                Some("alsa_card.pci"),
+            ),
+            dev(
+                DeviceKind::Input,
+                "alsa_input.pci.analog-stereo",
+                Some("alsa_card.pci"),
+            ),
+        ];
+        let stored = "alsa_output.pci.analog-surround-51";
+        assert!(resolve(DeviceKind::Output, stored, Some("alsa_card.pci"), &list).is_none());
+        // The source is the only input of that card, so it still matches.
+        let input = resolve(DeviceKind::Input, "gone", Some("alsa_card.pci"), &list).unwrap();
+        assert_eq!(input.node_name, "alsa_input.pci.analog-stereo");
+        // An exact node.name match is unaffected.
+        let exact = resolve(
+            DeviceKind::Output,
+            "alsa_output.pci.hdmi-stereo",
+            Some("alsa_card.pci"),
+            &list,
+        )
+        .unwrap();
+        assert_eq!(exact.node_name, "alsa_output.pci.hdmi-stereo");
     }
 
     #[test]
