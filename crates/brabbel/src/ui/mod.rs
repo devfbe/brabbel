@@ -993,7 +993,11 @@ impl App {
         // The recipient of a private message must still be connected.
         let lookup = {
             let conn = self.conn.borrow();
-            let Some(conn) = conn.as_ref() else { return };
+            // Waiting to reconnect, or an attempt not through yet.
+            let Some(conn) = conn.as_ref().filter(|c| c.own.is_some()) else {
+                self.toast("Not connected");
+                return;
+            };
             let Some(own) = conn.own_user() else { return };
             match target {
                 TextTarget::User(session) => conn
