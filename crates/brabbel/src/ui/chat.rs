@@ -84,6 +84,8 @@ pub struct ChatView {
     attachment_preview: gtk::Image,
     limits: Cell<Limits>,
     on_action: Rc<dyn Fn(ChatAction)>,
+    /// Counts resets, so work started for an earlier connection can tell.
+    resets: Cell<u64>,
 }
 
 impl ChatView {
@@ -186,6 +188,7 @@ impl ChatView {
             attachment_preview,
             limits: Cell::new(Limits::default()),
             on_action: Rc::new(on_action),
+            resets: Cell::new(0),
         });
         let channel =
             this.add_conversation(TextTarget::Channel(0), "Channel", "system-users-symbolic");
@@ -358,6 +361,7 @@ impl ChatView {
 
     /// Clears everything for a new connection.
     pub fn reset(&self) {
+        self.resets.set(self.resets.get() + 1);
         let pages: Vec<_> = self
             .conversations
             .borrow_mut()
@@ -514,7 +518,6 @@ impl ChatView {
             self.error("This user is no longer on the server".into());
             return;
         }
-        let target = conversation.target.get();
         let text = self.entry.text().trim().to_string();
         let attachment = self.attachment.borrow().clone();
         if text.is_empty() && attachment.is_none() {
@@ -536,6 +539,7 @@ impl ChatView {
                 return;
             }
             self.entry.set_text("");
+            let target = conversation.target.get();
             (self.on_action)(ChatAction::Send { target, html });
             return;
         };
@@ -546,9 +550,29 @@ impl ChatView {
             .map(|l| l.saturating_sub(html_length(&html) + "<br/>".len()));
         self.set_busy(true);
         let this = self.clone();
+        let resets = self.resets.get();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || image::image_html(&bytes, budget)).await;
             this.set_busy(false);
+            // A reconnect may have moved or detached the conversation
+            // meanwhile, and a new connection replaced it.
+            let same_connection = this.resets.get() == resets;
+            let open = same_connection
+                && !conversation.detached.get()
+                && this
+                    .conversations
+                    .borrow()
+                    .iter()
+                    .any(|c| Rc::ptr_eq(c, &conversation));
+            if !open {
+                // After a reset the composer may hold a newer picture.
+                if same_connection {
+                    this.set_attachment(None);
+                }
+                this.error("The picture was not sent because the conversation has ended.".into());
+                return;
+            }
+            let target = conversation.target.get();
             match result {
                 Ok(Ok(img)) => {
                     let html = if html.is_empty() {
