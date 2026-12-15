@@ -12,8 +12,9 @@ use super::session::SessionAction;
 use super::{App, channel_name};
 use crate::html::to_plain_text;
 use crate::notify::{
-    NotifyKind, body_for_server, conversation_id, mentions, notification_body, notifies_message,
-    parse_target, session_end_text, should_notify, target_param, uses_freedesktop_backend,
+    NotifyKind, body_for_server, conversation_id, escapes_bodies, mentions, notification_body,
+    notifies_message, parse_target, session_end_text, should_notify, target_param,
+    uses_freedesktop_backend,
 };
 use crate::tray::{Tray, TrayEvent, TrayState};
 
@@ -30,9 +31,9 @@ pub struct Background {
     hold: Option<gio::ApplicationHoldGuard>,
     /// Private messages or mentions arrived while the window was not active.
     attention: bool,
-    /// GLib sends notifications to a freedesktop server, which may read the
-    /// body as markup.
-    escape_bodies: bool,
+    /// Whether GLib sends notifications to a freedesktop server, which may
+    /// read the body as markup; `None` until that is known.
+    freedesktop_backend: Option<bool>,
     /// Conversation notifications on screen, by notification id.
     shown: HashMap<String, TextTarget>,
 }
@@ -92,15 +93,18 @@ impl App {
     /// escaping.
     fn find_notification_backend(self: &Rc<Self>) {
         let forced = std::env::var("GNOTIFICATION_BACKEND").ok();
-        // GLib's portal check outside a sandbox.
+        // GLib's portal check outside a sandbox: the variable starts with "1".
         let portal = crate::sandboxed()
             || std::env::var("GIO_USE_PORTALS").is_ok_and(|v| v.starts_with('1'));
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let gtk_server = gtk_notifications_owned().await;
             if let Some(app) = weak.upgrade() {
-                app.background.borrow_mut().escape_bodies =
-                    uses_freedesktop_backend(forced.as_deref(), portal, gtk_server);
+                app.background.borrow_mut().freedesktop_backend = Some(uses_freedesktop_backend(
+                    forced.as_deref(),
+                    portal,
+                    gtk_server,
+                ));
             }
         });
     }
@@ -400,7 +404,7 @@ impl App {
         if !body.is_empty() {
             // The portal and GNOME Shell take the body as plain text;
             // freedesktop servers may read it as markup.
-            if self.background.borrow().escape_bodies {
+            if escapes_bodies(self.background.borrow().freedesktop_backend) {
                 notification.set_body(Some(&body_for_server(body)));
             } else {
                 notification.set_body(Some(body));

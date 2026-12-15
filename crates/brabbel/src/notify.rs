@@ -120,6 +120,13 @@ pub fn body_for_server(text: &str) -> String {
     out
 }
 
+/// Whether bodies are escaped, given whether GLib uses its freedesktop
+/// backend; `None` while that is not known yet. Escaping garbles text at
+/// worst, while a body taken as markup could render tags.
+pub fn escapes_bodies(freedesktop: Option<bool>) -> bool {
+    freedesktop.unwrap_or(true)
+}
+
 /// Whether GLib sends notifications through its freedesktop backend, the
 /// only one whose servers may read the body as markup. Mirrors GLib's
 /// choice: the backend named in `GNOTIFICATION_BACKEND` if it is usable,
@@ -222,7 +229,7 @@ pub fn mentions(text: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        NotifyKind, body_for_server, conversation_id, mentions, notification_body,
+        NotifyKind, body_for_server, conversation_id, escapes_bodies, mentions, notification_body,
         notifies_message, parse_target, session_end_text, should_notify, target_param,
         uses_freedesktop_backend,
     };
@@ -255,6 +262,13 @@ mod tests {
         assert!(!uses_freedesktop_backend(Some("portal"), true, false));
         assert!(!uses_freedesktop_backend(Some("portal"), false, true));
         assert!(uses_freedesktop_backend(Some("unknown"), false, false));
+    }
+
+    #[test]
+    fn bodies_are_escaped_until_the_backend_is_known() {
+        assert!(escapes_bodies(None));
+        assert!(escapes_bodies(Some(true)));
+        assert!(!escapes_bodies(Some(false)));
     }
 
     #[test]
