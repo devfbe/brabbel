@@ -11,11 +11,17 @@ use super::channel_info::ChannelInfo;
 use super::tree::{Expand, Row};
 
 /// Indentation per tree level in pixels.
-const INDENT: i32 = 18;
+const INDENT: i32 = 14;
 /// Size of avatars in the tree.
 const AVATAR_SIZE: i32 = 20;
-/// Width of the disclosure button, kept free on rows without one.
-const DISCLOSURE_WIDTH: i32 = 24;
+/// Size of icons and in-row buttons.
+const ICON_SIZE: i32 = 16;
+/// Spacing between the parts of a row.
+const SPACING: i32 = 4;
+/// Channel names keep at least this many characters before ellipsizing.
+const MIN_NAME_CHARS: usize = 10;
+/// Ships with brabbel: Adwaita has no chain icon.
+const LINK_ICON: &str = "io.github.devfbe.Brabbel-channel-link-symbolic";
 
 /// Called when a channel's disclosure button is clicked: channel id, open now.
 pub type OnToggle = Rc<dyn Fn(u32, bool)>;
@@ -47,12 +53,19 @@ pub fn row_widget(row: &Row, ctx: &RowContext) -> Option<(gtk::ListBoxRow, Optio
             let channel = ctx.model.channels.get(&id)?;
             let line = row_box(depth);
             line.append(&disclosure(id, state, ctx.on_toggle));
-            line.append(&gtk::Image::from_icon_name("folder-symbolic"));
+            line.append(
+                &gtk::Image::builder()
+                    .icon_name("folder-symbolic")
+                    .pixel_size(ICON_SIZE)
+                    .build(),
+            );
+            let name = channel_name(channel);
             line.append(
                 &gtk::Label::builder()
-                    .label(channel_name(channel))
+                    .label(name)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .width_chars(name.chars().count().min(MIN_NAME_CHARS) as i32)
                     .css_classes(["channel-name"])
                     .build(),
             );
@@ -64,14 +77,14 @@ pub fn row_widget(row: &Row, ctx: &RowContext) -> Option<(gtk::ListBoxRow, Optio
             }
             if has_info {
                 let info = channel_info(ctx.model, channel, people, limit);
-                let button = small_button("dialog-information-symbolic", "Channel Info");
+                let button = small_button("help-about-symbolic", "Channel Info");
                 let on_info = ctx.on_info.clone();
                 button.connect_clicked(move |b| on_info(id, info.clone(), b));
                 line.append(&button);
             }
             line.append(&gtk::Box::builder().hexpand(true).build());
             if linked {
-                line.append(&icon("insert-link-symbolic", "Linked with other channels"));
+                line.append(&icon(LINK_ICON, "Linked with other channels"));
             }
             if let Some((users, max)) = limit {
                 line.append(&dim_label(&format!("{users}/{max}")));
@@ -85,6 +98,7 @@ pub fn row_widget(row: &Row, ctx: &RowContext) -> Option<(gtk::ListBoxRow, Optio
                         } else {
                             format!("{people} people")
                         })
+                        .valign(gtk::Align::Center)
                         .css_classes(["people-badge"])
                         .build(),
                 );
@@ -113,7 +127,7 @@ pub fn row_widget(row: &Row, ctx: &RowContext) -> Option<(gtk::ListBoxRow, Optio
             line.append(
                 &gtk::Image::builder()
                     .icon_name("pan-end-symbolic")
-                    .width_request(DISCLOSURE_WIDTH)
+                    .pixel_size(ICON_SIZE)
                     .css_classes(["dim-label"])
                     .build(),
             );
@@ -129,7 +143,9 @@ pub fn row_widget(row: &Row, ctx: &RowContext) -> Option<(gtk::ListBoxRow, Optio
 }
 
 fn user_row(user: &User, depth: usize, ctx: &RowContext) -> (gtk::ListBoxRow, gtk::Widget) {
-    let line = row_box(depth);
+    // Members start under their channel's name: past its disclosure and icon.
+    let line = row_box(depth.saturating_sub(1));
+    line.set_margin_start(line.margin_start() + 2 * (ICON_SIZE + SPACING));
     let avatar = avatar::avatar(&user.name, AVATAR_SIZE);
     if ctx.talking.contains(&user.session) {
         avatar.add_css_class("talking");
@@ -221,7 +237,7 @@ fn disclosure(id: u32, state: Expand, on_toggle: &OnToggle) -> gtk::Widget {
     let (icon_name, tooltip) = match state {
         Expand::Leaf => {
             return gtk::Box::builder()
-                .width_request(DISCLOSURE_WIDTH)
+                .width_request(ICON_SIZE)
                 .build()
                 .upcast();
         }
@@ -229,7 +245,6 @@ fn disclosure(id: u32, state: Expand, on_toggle: &OnToggle) -> gtk::Widget {
         Expand::Collapsed => ("pan-end-symbolic", "Expand"),
     };
     let button = small_button(icon_name, tooltip);
-    button.set_width_request(DISCLOSURE_WIDTH);
     let on_toggle = on_toggle.clone();
     let open = state == Expand::Collapsed;
     button.connect_clicked(move |_| on_toggle(id, open));
@@ -239,10 +254,15 @@ fn disclosure(id: u32, state: Expand, on_toggle: &OnToggle) -> gtk::Widget {
 /// A flat button inside a row; clicking it never activates the row.
 fn small_button(icon_name: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder()
-        .icon_name(icon_name)
+        .child(
+            &gtk::Image::builder()
+                .icon_name(icon_name)
+                .pixel_size(ICON_SIZE)
+                .build(),
+        )
         .tooltip_text(tooltip)
         .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular", "tree-button"])
+        .css_classes(["flat", "tree-button"])
         .build()
 }
 
@@ -250,6 +270,7 @@ fn icon(icon_name: &str, tooltip: &str) -> gtk::Image {
     gtk::Image::builder()
         .icon_name(icon_name)
         .tooltip_text(tooltip)
+        .pixel_size(ICON_SIZE)
         .css_classes(["dim-label"])
         .build()
 }
@@ -263,7 +284,7 @@ fn dim_label(text: &str) -> gtk::Label {
 
 fn row_box(depth: usize) -> gtk::Box {
     gtk::Box::builder()
-        .spacing(6)
+        .spacing(SPACING)
         .margin_start(indent(depth))
         .build()
 }

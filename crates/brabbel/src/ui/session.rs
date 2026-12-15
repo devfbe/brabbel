@@ -93,8 +93,9 @@ impl SessionPage {
             .css_classes(["navigation-sidebar"])
             .selection_mode(gtk::SelectionMode::None)
             .build();
+        // External: a very deep row is clipped instead of widening the sidebar.
         let tree_scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
             .vexpand(true)
             .child(&tree)
             .build();
