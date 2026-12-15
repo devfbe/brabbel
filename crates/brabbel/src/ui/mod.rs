@@ -119,6 +119,8 @@ impl App {
         let controls = Arc::new(AudioControls::default());
         controls.set_threshold_db(config.audio.threshold_db);
         controls.set_noise_suppression(config.audio.noise_suppression);
+        controls.set_agc(config.audio.agc);
+        controls.set_agc_max_gain_db(config.audio.agc_max_gain_db);
         controls.set_transmit_mode(transmit_mode(config.audio.push_to_talk));
         let user_prefs = RefCell::new(UserPrefsBook::new(&config.user_prefs));
         let identity = match store.load_or_create_identity() {
@@ -951,6 +953,16 @@ impl App {
             SessionAction::SetNoiseSuppression(on) => {
                 self.controls.set_noise_suppression(on);
                 self.config.borrow_mut().audio.noise_suppression = on;
+                self.save_config_later();
+            }
+            SessionAction::SetAgc(on) => {
+                self.controls.set_agc(on);
+                self.config.borrow_mut().audio.agc = on;
+                self.save_config_later();
+            }
+            SessionAction::SetAgcMaxGain(db) => {
+                self.controls.set_agc_max_gain_db(db);
+                self.config.borrow_mut().audio.agc_max_gain_db = db;
                 self.save_config_later();
             }
             SessionAction::SetLoopback(on) => self.controls.set_loopback(on),

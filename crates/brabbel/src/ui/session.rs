@@ -44,6 +44,8 @@ pub enum SessionAction {
     SetDeaf(bool),
     SetThreshold(f32),
     SetNoiseSuppression(bool),
+    SetAgc(bool),
+    SetAgcMaxGain(f32),
     SetLoopback(bool),
     SetPushToTalk(bool),
     /// The on-screen talk button was pressed or released.
@@ -417,6 +419,24 @@ impl SessionPage {
             });
         let action = on_action.clone();
         let updating = self.updating.clone();
+        let max_gain_row = self.audio.agc_max_gain_row.clone();
+        self.audio.agc.connect_active_notify(move |row| {
+            max_gain_row.set_visible(row.is_active());
+            if !updating.get() {
+                action(SessionAction::SetAgc(row.is_active()));
+            }
+        });
+        let action = on_action.clone();
+        let updating = self.updating.clone();
+        let value_label = self.audio.agc_max_gain_label.clone();
+        self.audio.agc_max_gain.connect_value_changed(move |scale| {
+            value_label.set_label(&format!("{} dB", scale.value().round()));
+            if !updating.get() {
+                action(SessionAction::SetAgcMaxGain(scale.value() as f32));
+            }
+        });
+        let action = on_action.clone();
+        let updating = self.updating.clone();
         self.audio.loopback.connect_active_notify(move |row| {
             if !updating.get() {
                 action(SessionAction::SetLoopback(row.is_active()));
@@ -475,6 +495,11 @@ impl SessionPage {
         self.audio
             .noise_suppression
             .set_active(audio.noise_suppression);
+        self.audio.agc.set_active(audio.agc);
+        self.audio.agc_max_gain_row.set_visible(audio.agc);
+        self.audio
+            .agc_max_gain
+            .set_value(f64::from(audio.agc_max_gain_db));
         self.audio.loopback.set_active(false);
         self.updating.set(false);
         self.set_push_to_talk(audio.push_to_talk);
@@ -828,6 +853,10 @@ struct AudioSettingsView {
     shortcut: adw::ActionRow,
     change_shortcut: gtk::Button,
     noise_suppression: adw::SwitchRow,
+    agc: adw::SwitchRow,
+    agc_max_gain_row: adw::ActionRow,
+    agc_max_gain: gtk::Scale,
+    agc_max_gain_label: gtk::Label,
     loopback: adw::SwitchRow,
 }
 
@@ -912,6 +941,29 @@ impl AudioSettingsView {
             .title("Noise Suppression")
             .active(true)
             .build();
+        let agc = adw::SwitchRow::builder()
+            .title("Automatic gain")
+            .subtitle("Raises a quiet microphone while you speak")
+            .active(true)
+            .build();
+        let agc_max_gain = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 30.0, 1.0);
+        agc_max_gain.set_digits(0);
+        agc_max_gain.set_draw_value(false);
+        agc_max_gain.set_value(20.0);
+        agc_max_gain.set_hexpand(true);
+        agc_max_gain.set_valign(gtk::Align::Center);
+        agc_max_gain.set_width_request(120);
+        let agc_max_gain_label = gtk::Label::builder()
+            .label("20 dB")
+            .width_chars(5)
+            .xalign(1.0)
+            .css_classes(["dim-label"])
+            .build();
+        let agc_max_gain_row = adw::ActionRow::builder()
+            .title("Maximum amplification")
+            .build();
+        agc_max_gain_row.add_suffix(&agc_max_gain);
+        agc_max_gain_row.add_suffix(&agc_max_gain_label);
         let loopback = adw::SwitchRow::builder()
             .title("Hear Yourself")
             .subtitle("The server echoes your voice back")
@@ -921,6 +973,8 @@ impl AudioSettingsView {
             .css_classes(["boxed-list"])
             .build();
         list.append(&noise_suppression);
+        list.append(&agc);
+        list.append(&agc_max_gain_row);
         list.append(&loopback);
 
         let content = gtk::Box::builder()
@@ -945,6 +999,10 @@ impl AudioSettingsView {
             shortcut,
             change_shortcut,
             noise_suppression,
+            agc,
+            agc_max_gain_row,
+            agc_max_gain,
+            agc_max_gain_label,
             loopback,
         }
     }

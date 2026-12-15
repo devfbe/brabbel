@@ -34,6 +34,9 @@ impl ServerEntry {
 pub struct AudioSettings {
     pub threshold_db: f32,
     pub noise_suppression: bool,
+    /// Automatic gain control (ADR 0016) and its amplification limit in dB.
+    pub agc: bool,
+    pub agc_max_gain_db: f32,
     /// Push-to-talk instead of voice activation (ADR 0011).
     pub push_to_talk: bool,
 }
@@ -43,6 +46,8 @@ impl Default for AudioSettings {
         Self {
             threshold_db: -50.0,
             noise_suppression: true,
+            agc: true,
+            agc_max_gain_db: 20.0,
             push_to_talk: false,
         }
     }
@@ -508,6 +513,8 @@ mod tests {
             audio: AudioSettings {
                 threshold_db: -42.0,
                 noise_suppression: false,
+                agc: false,
+                agc_max_gain_db: 12.5,
                 push_to_talk: true,
             },
             notifications: NotificationSettings {
@@ -583,6 +590,28 @@ mod tests {
         let audio = store.load_config().audio;
         assert_eq!(audio.threshold_db, -40.0);
         assert!(!audio.push_to_talk);
+    }
+
+    #[test]
+    fn old_config_gets_agc_defaults() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        std::fs::write(store.config_path(), "[audio]\nthreshold_db = -40.0\n").unwrap();
+        let audio = store.load_config().audio;
+        assert!(audio.agc);
+        assert_eq!(audio.agc_max_gain_db, 20.0);
+    }
+
+    #[test]
+    fn agc_settings_round_trip() {
+        let (_dir, store) = store();
+        let mut config = Config::default();
+        config.audio.agc = false;
+        config.audio.agc_max_gain_db = 12.5;
+        store.save_config(&config).unwrap();
+        let audio = store.load_config().audio;
+        assert!(!audio.agc);
+        assert_eq!(audio.agc_max_gain_db, 12.5);
     }
 
     #[test]
