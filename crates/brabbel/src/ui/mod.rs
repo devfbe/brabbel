@@ -767,7 +767,7 @@ impl App {
             UserCardInfo {
                 session,
                 name: user.name.clone(),
-                registered: user.hash.is_some(),
+                registered: user.user_id.is_some(),
                 channel: match channel {
                     Some(c) if c.name.is_empty() && c.parent.is_none() => "Root".to_string(),
                     Some(c) => c.name.clone(),

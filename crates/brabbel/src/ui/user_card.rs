@@ -21,7 +21,7 @@ const MAX_COMMENT_HEIGHT: i32 = 240;
 pub struct UserCardInfo {
     pub session: u32,
     pub name: String,
-    /// The user has a certificate hash, so the settings are remembered.
+    /// The user is registered on the server.
     pub registered: bool,
     pub channel: String,
     /// The own user gets the comment only.
