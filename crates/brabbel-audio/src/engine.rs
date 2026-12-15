@@ -1,7 +1,8 @@
 //! Wires the capture pipeline and the mixer to PipeWire and a session.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -41,6 +42,8 @@ pub struct AudioControls {
     threshold_db: AtomicU32,
     push_to_talk: AtomicBool,
     talk_pressed: AtomicBool,
+    user_gains: Mutex<HashMap<u32, f32>>,
+    gains_generation: AtomicU64,
 }
 
 impl Default for AudioControls {
@@ -54,6 +57,8 @@ impl Default for AudioControls {
             threshold_db: AtomicU32::new(defaults.threshold_db.to_bits()),
             push_to_talk: AtomicBool::new(defaults.mode == TransmitMode::PushToTalk),
             talk_pressed: AtomicBool::new(false),
+            user_gains: Mutex::new(HashMap::new()),
+            gains_generation: AtomicU64::new(0),
         }
     }
 }
@@ -84,6 +89,29 @@ impl AudioControls {
     /// Whether the push-to-talk key or button is held.
     pub fn set_talk_pressed(&self, pressed: bool) {
         self.talk_pressed.store(pressed, Ordering::Relaxed);
+    }
+
+    /// Sets the local volume for a user (0.0 mutes, 1.0 is unchanged).
+    pub fn set_user_gain(&self, session: u32, gain: f32) {
+        let gain = if gain.is_nan() {
+            1.0
+        } else {
+            gain.clamp(0.0, 2.0)
+        };
+        self.user_gains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session, gain);
+        self.gains_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Forgets all local volumes, e.g. on disconnect.
+    pub fn clear_user_gains(&self) {
+        self.user_gains
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.gains_generation.fetch_add(1, Ordering::Release);
     }
 
     fn capture_settings(&self) -> CaptureSettings {
@@ -197,6 +225,7 @@ impl AudioEngine {
             seen_underruns: 0,
             transmitting: false,
             deafened: false,
+            seen_gains_generation: 0,
         };
         let worker = std::thread::Builder::new()
             .name("brabbel-audio".into())
@@ -243,6 +272,7 @@ struct Worker {
     seen_underruns: u32,
     transmitting: bool,
     deafened: bool,
+    seen_gains_generation: u64,
 }
 
 impl Worker {
@@ -300,6 +330,14 @@ impl Worker {
             self.deafened = deafened;
             if deafened {
                 self.mixer.clear(changes);
+            }
+        }
+        let generation = self.controls.gains_generation.load(Ordering::Acquire);
+        if generation != self.seen_gains_generation {
+            // A busy lock is retried next frame.
+            if let Ok(gains) = self.controls.user_gains.try_lock() {
+                self.mixer.replace_gains(&gains);
+                self.seen_gains_generation = generation;
             }
         }
         while let Ok(packet) = self.incoming.try_recv() {

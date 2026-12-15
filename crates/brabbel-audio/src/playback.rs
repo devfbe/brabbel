@@ -110,7 +110,7 @@ impl Speaker {
     }
 
     /// Adds one frame of this speaker's audio to `out`.
-    fn mix_into(&mut self, out: &mut [f32; FRAME], scratch: &mut [f32]) {
+    fn mix_into(&mut self, out: &mut [f32; FRAME], scratch: &mut [f32], gain: f32) {
         self.idle_ticks = self.idle_ticks.saturating_add(1);
         self.ticks_since_audio = self.ticks_since_audio.saturating_add(1);
 
@@ -147,8 +147,9 @@ impl Speaker {
             self.waiting_ticks = 0;
             return;
         }
+        let scale = self.volume * gain;
         for sample in out.iter_mut() {
-            *sample += self.decoded.pop_front().unwrap_or(0.0) * self.volume;
+            *sample += self.decoded.pop_front().unwrap_or(0.0) * scale;
         }
     }
 
@@ -233,6 +234,8 @@ pub struct TalkingChange {
 /// Mixes all speakers into one stream.
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
+    /// Local per-user gain by session; outlives the speaker entries.
+    gains: HashMap<u32, f32>,
     scratch: Vec<f32>,
 }
 
@@ -246,8 +249,19 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             speakers: HashMap::new(),
+            gains: HashMap::new(),
             scratch: vec![0.0; MAX_PACKET_SAMPLES],
         }
+    }
+
+    /// Sets the local gain for `session` (1.0 = unchanged, 0.0 = muted).
+    pub fn set_gain(&mut self, session: u32, gain: f32) {
+        self.gains.insert(session, gain);
+    }
+
+    /// Replaces all local gains.
+    pub fn replace_gains(&mut self, gains: &HashMap<u32, f32>) {
+        self.gains.clone_from(gains);
     }
 
     pub fn push(&mut self, audio: IncomingAudio) {
@@ -282,7 +296,8 @@ impl Mixer {
     pub fn mix(&mut self, out: &mut [f32; FRAME], changes: &mut Vec<TalkingChange>) {
         out.fill(0.0);
         for (&session, speaker) in &mut self.speakers {
-            speaker.mix_into(out, &mut self.scratch);
+            let gain = self.gains.get(&session).copied().unwrap_or(1.0);
+            speaker.mix_into(out, &mut self.scratch, gain);
             if let Some(talking) = speaker.update_talking() {
                 changes.push(TalkingChange { session, talking });
             }
@@ -458,5 +473,82 @@ mod tests {
         assert_eq!(soft_clip(0.5), 0.5);
         assert!(soft_clip(3.0) <= 1.0 && soft_clip(3.0) > soft_clip(1.0));
         assert_eq!(soft_clip(-3.0), -soft_clip(3.0));
+    }
+
+    fn peak_with_gain(gain: Option<f32>) -> (f32, Vec<TalkingChange>) {
+        let mut mixer = Mixer::new();
+        if let Some(g) = gain {
+            mixer.set_gain(7, g);
+        }
+        for (i, p) in encode_stream(10).into_iter().enumerate() {
+            mixer.push(audio(7, i as u64 * 2, p, false));
+        }
+        let (samples, changes) = run(&mut mixer, 10);
+        (samples.iter().fold(0.0, |m, s| s.abs().max(m)), changes)
+    }
+
+    #[test]
+    fn user_gain_scales_the_output() {
+        let (full, _) = peak_with_gain(Some(1.0));
+        let (half, _) = peak_with_gain(Some(0.5));
+        assert!(full > 0.1);
+        assert!((half / full - 0.5).abs() < 0.025, "{half} vs {full}");
+    }
+
+    #[test]
+    fn zero_gain_is_silent_but_still_reports_talking() {
+        let (peak, changes) = peak_with_gain(Some(0.0));
+        assert_eq!(peak, 0.0);
+        assert!(changes.iter().any(|c| c.session == 7 && c.talking));
+    }
+
+    #[test]
+    fn gain_above_one_stays_within_full_scale() {
+        let mut mixer = Mixer::new();
+        mixer.set_gain(1, 2.0);
+        let mut enc =
+            opus::Encoder::new(SAMPLE_RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        let mut buf = vec![0u8; 4000];
+        for p in 0..10usize {
+            let pcm: Vec<f32> = (0..2 * FRAME)
+                .map(|i| {
+                    let t = (p * 2 * FRAME + i) as f32 / SAMPLE_RATE as f32;
+                    0.95 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                })
+                .collect();
+            let n = enc.encode_float(&pcm, &mut buf).unwrap();
+            mixer.push(audio(
+                1,
+                p as u64 * 2,
+                Bytes::copy_from_slice(&buf[..n]),
+                false,
+            ));
+        }
+        let (samples, _) = run(&mut mixer, 10);
+        assert!(samples.iter().any(|s| s.abs() > 0.9));
+        assert!(samples.iter().all(|s| (-1.0..=1.0).contains(s)));
+    }
+
+    #[test]
+    fn gain_set_before_first_packet_applies() {
+        let (full, _) = peak_with_gain(None);
+        let (muted, _) = peak_with_gain(Some(0.0));
+        assert!(full > 0.1);
+        assert_eq!(muted, 0.0);
+    }
+
+    #[test]
+    fn gain_survives_an_idle_speaker_being_dropped() {
+        let mut mixer = Mixer::new();
+        mixer.set_gain(1, 0.0);
+        let stream = encode_stream(2);
+        mixer.push(audio(1, 0, stream[0].clone(), false));
+        mixer.push(audio(1, 2, stream[1].clone(), false));
+        run(&mut mixer, IDLE_TICKS as usize + 2);
+        assert!(mixer.speakers.is_empty());
+        mixer.push(audio(1, 100, stream[0].clone(), false));
+        mixer.push(audio(1, 102, stream[1].clone(), false));
+        let (samples, _) = run(&mut mixer, 4);
+        assert!(samples.iter().all(|&s| s == 0.0));
     }
 }
