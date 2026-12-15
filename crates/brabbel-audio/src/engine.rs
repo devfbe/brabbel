@@ -235,7 +235,12 @@ impl AudioEngine {
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => {}
             Ok(Err(err)) => return Err(AudioError::PipeWire(err)),
-            Err(_) => return Err(AudioError::PipeWire("no response from PipeWire".into())),
+            Err(_) => {
+                // The thread may still get to connect its streams; the
+                // queued quit ends it as soon as its loop runs.
+                let _ = command_tx.send(BackendCommand::Quit);
+                return Err(AudioError::PipeWire("no response from PipeWire".into()));
+            }
         }
 
         let pipeline = CapturePipeline::new()?;
