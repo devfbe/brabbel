@@ -68,9 +68,9 @@ fn render(look: Look, attention: bool, size: i32) -> Option<ksni::Icon> {
     let data = surface.data().ok()?;
     let mut argb = Vec::with_capacity(side * side * 4);
     for row in data.chunks(stride).take(side) {
-        for px in row[..side * 4].chunks_exact(4) {
+        for px in row[..side * 4].as_chunks::<4>().0 {
             // Cairo stores premultiplied native-endian words.
-            let word = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
+            let word = u32::from_ne_bytes(*px);
             let [a, r, g, b] = word.to_be_bytes();
             argb.extend([
                 a,
