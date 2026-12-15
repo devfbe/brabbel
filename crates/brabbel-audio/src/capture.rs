@@ -374,12 +374,15 @@ mod tests {
             agc_max_gain_db: 0.0,
             ..settings()
         };
+        let mut packets = 0;
         for i in 0..300 {
             let frame = tone(0.01, i * FRAME);
             let a = off.process(&frame, &no_agc());
             let b = on.process(&frame, &capped);
+            packets += usize::from(a.packet.is_some());
             assert_eq!(a.packet, b.packet);
         }
+        assert!(packets > 0);
         assert_eq!(off.agc_gain_db(), 0.0);
     }
 
@@ -418,6 +421,30 @@ mod tests {
         for i in 0..10 {
             let r = p.process(&tone(0.0005, i * FRAME), &s);
             assert!(r.transmitting);
+            assert_eq!(p.agc_gain_db(), gain);
+        }
+    }
+
+    #[test]
+    fn muted_frames_freeze_agc() {
+        let mut p = CapturePipeline::new().unwrap();
+        let s = CaptureSettings {
+            agc: true,
+            threshold_db: -60.0,
+            ..settings()
+        };
+        for i in 0..100 {
+            p.process(&tone(0.01, i * FRAME), &s);
+        }
+        let gain = p.agc_gain_db();
+        assert!(gain > 0.0);
+        let muted = CaptureSettings {
+            muted: true,
+            noise_suppression: true,
+            ..s
+        };
+        for i in 0..100 {
+            p.process(&tone(0.01, i * FRAME), &muted);
             assert_eq!(p.agc_gain_db(), gain);
         }
     }

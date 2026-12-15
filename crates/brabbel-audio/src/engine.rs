@@ -387,3 +387,23 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agc_max_gain_is_clamped() {
+        let controls = AudioControls::default();
+        let read = |db: f32| {
+            controls.set_agc_max_gain_db(db);
+            controls.capture_settings().agc_max_gain_db
+        };
+        assert_eq!(read(-5.0), 0.0);
+        assert_eq!(read(45.0), 30.0);
+        assert_eq!(read(12.5), 12.5);
+        assert_eq!(read(f32::NAN), 20.0);
+        assert_eq!(read(f32::INFINITY), 30.0);
+        assert_eq!(read(f32::NEG_INFINITY), 0.0);
+    }
+}
