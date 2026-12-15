@@ -27,6 +27,17 @@ small and looks at home on a modern GNOME desktop.
   on-screen talk button
 - **PipeWire native** capture and playback, with a jitter buffer and packet
   loss concealment per speaker
+- **Device choice**: Preferences → Audio ("Microphone" and "Output", or
+  "Devices…" in the session's audio popover) applies at once, also during
+  a call. The choice is remembered by device, so a Bluetooth headset that
+  changes its profile is still recognised. If the device disappears for
+  more than about 2 s, brabbel falls back to the system default and says so,
+  and switches back when the device returns
+- **Automatic gain** ("Automatic Gain" in the audio popover, on by default)
+  raises a quiet microphone toward a steady speaking level while you speak
+  and never amplifies silence or background noise; "Maximum Amplification"
+  (0–30 dB, default 20 dB) limits it. The meter and the voice-activation
+  threshold see the level before the gain
 - **Channel tree** with live talking indicators, mute and deafen state;
   click a channel to join it. Avatars get a talking ring, branches show
   how many people are in them, empty branches collapse to "· N channels"

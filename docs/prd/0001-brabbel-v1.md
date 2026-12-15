@@ -44,8 +44,9 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
     single users, with formatting and embedded pictures like the official
     client (extended after the first draft, which had plain text only).
 11. **PipeWire native audio**: the client shows up as its own capture and
-    playback node, device choice is left to the desktop (pavucontrol,
-    GNOME Settings, Helvum).
+    playback node. Device choice is by default left to the desktop
+    (pavucontrol, GNOME Settings, Helvum); requirement 18 adds an optional
+    choice in brabbel.
 12. **Push-to-talk** as an alternative to voice activation, with a global
     shortcut through the desktop portal (added after the first draft, see
     ADR 0011).
@@ -63,6 +64,22 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
 17. **A tidier channel tree**: people badges, collapsed empty branches,
     an "All / With people" filter, a channel info card and initial avatars with
     a talking ring (ADR 0014 for how descriptions and pictures are fetched).
+18. **Device choice** (added after the first draft, amending ADR 0005):
+    Preferences → Audio has the rows "Microphone" and "Output", each with
+    "System default" first and then the PipeWire devices by name; the
+    session's audio popover opens this page with "Devices…". A choice applies
+    at once, also during a call, and is remembered by device, so a Bluetooth
+    headset that changes its profile is still recognised. When the chosen
+    device is gone for more than about 2 s, brabbel falls back to the system
+    default and says so, and says so again when it switches back. A missing
+    stored device stays listed as "<name> (not connected)".
+19. **Automatic gain control** (added after the first draft, ADR 0016): the
+    session popover has "Automatic Gain" (on by default), which raises a
+    quiet microphone toward a steady speaking level while you speak and never
+    amplifies silence or background noise, and "Maximum Amplification"
+    (0–30 dB, default 20 dB), which limits how far it raises the level. The
+    level meter and the voice-activation threshold see the level before the
+    gain.
 
 ## Non-goals (v1)
 
