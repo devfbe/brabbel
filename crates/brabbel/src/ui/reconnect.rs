@@ -75,6 +75,20 @@ impl Retry {
     pub fn is_current(&self, generation: u64) -> bool {
         self.generation == generation
     }
+
+    /// Sets the self-mute to restore, like the mute button: unmuting also
+    /// undeafens.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.deafened &= muted;
+    }
+
+    /// Sets the self-deafen to restore, like the deafen button: deafening
+    /// mutes, undeafening unmutes.
+    pub fn set_deafened(&mut self, deafened: bool) {
+        self.muted = deafened;
+        self.deafened = deafened;
+    }
 }
 
 /// Whether a timer or button scheduled in `scheduled` may act on `retry`
@@ -402,6 +416,22 @@ mod tests {
         assert!(!may_act(Some(&retry(9)), 5, 9));
         // A retry that is not in the app's generation.
         assert!(!may_act(Some(&retry(4)), 5, 5));
+    }
+
+    #[test]
+    fn tray_changes_the_state_to_restore_like_the_buttons() {
+        let mut retry = test_retry();
+        retry.set_deafened(true);
+        assert!(retry.muted && retry.deafened);
+        // Muting while deafened keeps the deafen.
+        retry.set_muted(true);
+        assert!(retry.muted && retry.deafened);
+        retry.set_muted(false);
+        assert!(!retry.muted && !retry.deafened);
+        retry.set_muted(true);
+        assert!(retry.muted && !retry.deafened);
+        retry.set_deafened(false);
+        assert!(!retry.muted && !retry.deafened);
     }
 
     fn test_retry() -> Retry {

@@ -244,14 +244,14 @@ impl App {
                 self.hide_to_background();
             }
             TrayEvent::ToggleWindow | TrayEvent::Show => self.window.present(),
-            // While reconnecting, the state to restore comes from the lost session.
             TrayEvent::SetMuted(muted) if connected => {
                 self.on_session_action(SessionAction::SetMute(muted));
             }
             TrayEvent::SetDeafened(deafened) if connected => {
                 self.on_session_action(SessionAction::SetDeaf(deafened));
             }
-            TrayEvent::SetMuted(_) | TrayEvent::SetDeafened(_) => {}
+            // While reconnecting, the change applies once the session is back.
+            TrayEvent::SetMuted(_) | TrayEvent::SetDeafened(_) => self.change_retry_state(event),
             TrayEvent::Disconnect => {
                 self.disconnect();
                 self.window.present();
@@ -265,6 +265,21 @@ impl App {
                 }
             }
         }
+    }
+
+    fn change_retry_state(&self, event: TrayEvent) {
+        let state = {
+            let mut retry = self.retry.borrow_mut();
+            let Some(retry) = retry.as_mut() else { return };
+            match event {
+                TrayEvent::SetMuted(muted) => retry.set_muted(muted),
+                TrayEvent::SetDeafened(deafened) => retry.set_deafened(deafened),
+                _ => return,
+            }
+            (retry.muted || retry.deafened, retry.deafened)
+        };
+        self.session.set_self_state(state.0, state.1);
+        self.update_tray();
     }
 
     fn clear_attention(&self) {
