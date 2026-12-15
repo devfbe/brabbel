@@ -49,6 +49,82 @@ impl Default for AudioSettings {
 pub struct Config {
     pub servers: Vec<ServerEntry>,
     pub audio: AudioSettings,
+    pub notifications: NotificationSettings,
+    pub tree_filter: TreeFilter,
+    /// Per-user settings keyed by certificate hash; defaults are not stored.
+    pub user_prefs: BTreeMap<String, UserPrefs>,
+}
+
+impl Config {
+    // Consumed by the preferences UI in a later task.
+    #[allow(dead_code)]
+    /// Stores `prefs` for a certificate hash; default prefs remove the entry.
+    pub fn set_user_prefs(&mut self, hash: &str, mut prefs: UserPrefs) {
+        prefs.volume = prefs.volume.clamp(0.0, 2.0);
+        if prefs.is_default() {
+            self.user_prefs.remove(hash);
+        } else {
+            self.user_prefs.insert(hash.to_string(), prefs);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// Keep running in the tray when the window is closed.
+    pub keep_running: bool,
+    pub private_messages: bool,
+    pub mentions: bool,
+    pub channel_messages: bool,
+    pub joins: bool,
+    pub only_unfocused: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            keep_running: true,
+            private_messages: true,
+            mentions: true,
+            channel_messages: false,
+            joins: false,
+            only_unfocused: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TreeFilter {
+    #[default]
+    All,
+    WithPeople,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserPrefs {
+    pub volume: f32,
+    pub muted: bool,
+    pub hide_messages: bool,
+}
+
+impl Default for UserPrefs {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+            hide_messages: false,
+        }
+    }
+}
+
+impl UserPrefs {
+    #[allow(dead_code)]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -227,9 +303,65 @@ mod tests {
                 noise_suppression: false,
                 push_to_talk: true,
             },
+            notifications: NotificationSettings {
+                keep_running: false,
+                private_messages: false,
+                mentions: false,
+                channel_messages: true,
+                joins: true,
+                only_unfocused: false,
+            },
+            tree_filter: TreeFilter::WithPeople,
+            user_prefs: BTreeMap::from([(
+                "abc123".to_string(),
+                UserPrefs {
+                    volume: 1.5,
+                    muted: true,
+                    hide_messages: true,
+                },
+            )]),
         };
         store.save_config(&config).unwrap();
         assert_eq!(store.load_config(), config);
+    }
+
+    #[test]
+    fn configs_from_0_1_0_still_load() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        std::fs::write(
+            store.config_path(),
+            "[audio]\nthreshold_db = -40.0\nnoise_suppression = false\npush_to_talk = true\n",
+        )
+        .unwrap();
+        let config = store.load_config();
+        assert!(config.audio.push_to_talk);
+        assert_eq!(config.notifications, NotificationSettings::default());
+        assert!(config.notifications.keep_running);
+        assert!(!config.notifications.joins);
+        assert_eq!(config.tree_filter, TreeFilter::All);
+        assert!(config.user_prefs.is_empty());
+    }
+
+    #[test]
+    fn default_user_prefs_are_not_stored() {
+        let mut config = Config::default();
+        let loud = UserPrefs {
+            volume: 9.0,
+            ..UserPrefs::default()
+        };
+        config.set_user_prefs("h", loud);
+        assert_eq!(config.user_prefs["h"].volume, 2.0);
+        config.set_user_prefs("h", UserPrefs::default());
+        assert!(config.user_prefs.is_empty());
+        config.set_user_prefs(
+            "h",
+            UserPrefs {
+                muted: true,
+                ..UserPrefs::default()
+            },
+        );
+        assert_eq!(config.user_prefs.len(), 1);
     }
 
     #[test]
