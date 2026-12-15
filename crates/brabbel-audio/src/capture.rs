@@ -6,7 +6,7 @@ use brabbel_session::OutgoingAudio;
 use bytes::Bytes;
 use nnnoiseless::DenoiseState;
 
-use crate::{FRAME, SAMPLE_RATE, level_db};
+use crate::{Agc, FRAME, SAMPLE_RATE, level_db};
 
 /// Frames per Opus packet: 2 × 10 ms keeps latency low at moderate overhead.
 const FRAMES_PER_PACKET: usize = 2;
@@ -38,6 +38,10 @@ pub struct CaptureSettings {
     pub mode: TransmitMode,
     /// Whether the push-to-talk key or button is held.
     pub talk_pressed: bool,
+    /// Level the microphone to a constant loudness.
+    pub agc: bool,
+    /// Upper limit of the AGC gain in dB.
+    pub agc_max_gain_db: f32,
 }
 
 impl Default for CaptureSettings {
@@ -49,6 +53,8 @@ impl Default for CaptureSettings {
             loopback: false,
             mode: TransmitMode::VoiceActivation,
             talk_pressed: false,
+            agc: true,
+            agc_max_gain_db: 20.0,
         }
     }
 }
@@ -67,6 +73,7 @@ pub struct CapturePipeline {
     encoder: opus::Encoder,
     scaled: [f32; FRAME],
     denoised: [f32; FRAME],
+    agc: Agc,
     pending: Vec<f32>,
     frame_counter: u64,
     hold: u32,
@@ -86,12 +93,18 @@ impl CapturePipeline {
             encoder,
             scaled: [0.0; FRAME],
             denoised: [0.0; FRAME],
+            agc: Agc::new(),
             pending: Vec::with_capacity(FRAME * FRAMES_PER_PACKET),
             frame_counter: 0,
             hold: 0,
             transmitting: false,
             out: vec![0; 1275 * 3],
         })
+    }
+
+    /// Current AGC gain in dB, for tests and diagnostics.
+    pub fn agc_gain_db(&self) -> f32 {
+        self.agc.gain_db()
     }
 
     /// Processes one frame of samples in [-1, 1].
@@ -120,6 +133,15 @@ impl CapturePipeline {
         };
         let voiced = !settings.muted && voiced;
         let speak = !settings.muted && (voiced || self.hold > 0);
+        if settings.agc {
+            let agc_speech = !settings.muted
+                && match voice_probability {
+                    Some(p) => p >= 0.5,
+                    None => level >= settings.threshold_db,
+                };
+            self.agc
+                .process(&mut self.denoised, agc_speech, settings.agc_max_gain_db);
+        }
         if voiced {
             self.hold = hold;
         } else {
@@ -334,6 +356,70 @@ mod tests {
         assert!(!is_speech(-40.0, Some(0.1), -50.0));
         assert!(is_speech(-30.0, Some(0.1), -50.0));
         assert!(is_speech(-40.0, None, -50.0));
+    }
+
+    fn no_agc() -> CaptureSettings {
+        CaptureSettings {
+            agc: false,
+            ..settings()
+        }
+    }
+
+    #[test]
+    fn agc_off_leaves_signal_alone() {
+        let mut off = CapturePipeline::new().unwrap();
+        let mut on = CapturePipeline::new().unwrap();
+        let capped = CaptureSettings {
+            agc: true,
+            agc_max_gain_db: 0.0,
+            ..settings()
+        };
+        for i in 0..300 {
+            let frame = tone(0.01, i * FRAME);
+            let a = off.process(&frame, &no_agc());
+            let b = on.process(&frame, &capped);
+            assert_eq!(a.packet, b.packet);
+        }
+        assert_eq!(off.agc_gain_db(), 0.0);
+    }
+
+    #[test]
+    fn meter_level_is_before_agc() {
+        let mut p = CapturePipeline::new().unwrap();
+        let s = CaptureSettings {
+            agc: true,
+            agc_max_gain_db: 30.0,
+            threshold_db: -60.0,
+            ..settings()
+        };
+        let mut result = None;
+        for i in 0..300 {
+            result = Some(p.process(&tone(0.01, i * FRAME), &s));
+        }
+        assert!(p.agc_gain_db() > 5.0);
+        let expected = level_db(&tone(0.01, 0));
+        assert!((result.unwrap().level_db - expected).abs() < 1.0);
+    }
+
+    #[test]
+    fn agc_freezes_on_hold_frames() {
+        let mut p = CapturePipeline::new().unwrap();
+        let s = CaptureSettings {
+            agc: true,
+            threshold_db: -50.0,
+            ..settings()
+        };
+        for i in 0..100 {
+            p.process(&tone(0.01, i * FRAME), &s);
+        }
+        let gain = p.agc_gain_db();
+        assert!(gain > 0.0);
+        // Below the threshold, but still transmitted during the hold time.
+        for i in 0..10 {
+            let r = p.process(&tone(0.0005, i * FRAME), &s);
+            assert!(r.transmitting);
+            assert_eq!(p.agc_gain_db(), gain);
+        }
     }
 
     #[test]

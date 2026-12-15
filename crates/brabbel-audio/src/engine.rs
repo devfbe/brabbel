@@ -42,6 +42,8 @@ pub struct AudioControls {
     threshold_db: AtomicU32,
     push_to_talk: AtomicBool,
     talk_pressed: AtomicBool,
+    agc: AtomicBool,
+    agc_max_gain_db: AtomicU32,
     user_gains: Mutex<HashMap<u32, f32>>,
     gains_generation: AtomicU64,
 }
@@ -57,6 +59,8 @@ impl Default for AudioControls {
             threshold_db: AtomicU32::new(defaults.threshold_db.to_bits()),
             push_to_talk: AtomicBool::new(defaults.mode == TransmitMode::PushToTalk),
             talk_pressed: AtomicBool::new(false),
+            agc: AtomicBool::new(defaults.agc),
+            agc_max_gain_db: AtomicU32::new(defaults.agc_max_gain_db.to_bits()),
             user_gains: Mutex::new(HashMap::new()),
             gains_generation: AtomicU64::new(0),
         }
@@ -81,6 +85,18 @@ impl AudioControls {
     }
     pub fn threshold_db(&self) -> f32 {
         f32::from_bits(self.threshold_db.load(Ordering::Relaxed))
+    }
+    pub fn set_agc(&self, on: bool) {
+        self.agc.store(on, Ordering::Relaxed);
+    }
+    /// Sets the upper limit of the AGC gain, clamped to 0..=30 dB.
+    pub fn set_agc_max_gain_db(&self, db: f32) {
+        let db = if db.is_nan() {
+            CaptureSettings::default().agc_max_gain_db
+        } else {
+            db.clamp(0.0, 30.0)
+        };
+        self.agc_max_gain_db.store(db.to_bits(), Ordering::Relaxed);
     }
     pub fn set_transmit_mode(&self, mode: TransmitMode) {
         self.push_to_talk
@@ -126,6 +142,8 @@ impl AudioControls {
                 TransmitMode::VoiceActivation
             },
             talk_pressed: self.talk_pressed.load(Ordering::Relaxed),
+            agc: self.agc.load(Ordering::Relaxed),
+            agc_max_gain_db: f32::from_bits(self.agc_max_gain_db.load(Ordering::Relaxed)),
         }
     }
 }
