@@ -9,6 +9,7 @@
 mod agc;
 mod backend;
 mod capture;
+pub mod devices;
 mod engine;
 mod playback;
 
