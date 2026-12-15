@@ -78,9 +78,8 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
     quiet microphone toward a steady speaking level, adapting while you speak
     and not raising the gain while you are silent, and "Maximum
     Amplification" (0–30 dB, default 20 dB), which limits how far it raises
-    the level. The
-    level meter and the voice-activation threshold see the level before the
-    gain.
+    the level. The level meter and the voice-activation threshold see the
+    level before the gain.
 
 ## Non-goals (v1)
 

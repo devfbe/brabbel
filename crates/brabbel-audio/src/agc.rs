@@ -5,11 +5,13 @@
 //! (RMS dBFS), clamped to `0 ..= max_gain_db`. It falls by up to
 //! [`FALL_DB_PER_FRAME`] (2 dB per 10 ms frame, so a loud burst is tamed
 //! within about 100 ms) and rises by at most [`RISE_DB_PER_FRAME`]
-//! (0.06 dB per frame, 6 dB/s). On other frames the gain is frozen, so
-//! pauses never pull up room noise. The gain is ramped linearly across each
-//! frame, and a per-frame peak limiter keeps the output within +-0.98
-//! without added latency. Because the limiter has no look-ahead, a loud onset
-//! can step the gain at the start of its frame.
+//! (0.06 dB per frame, 6 dB/s). On other frames the gain is frozen, so it
+//! does not rise in pauses; only a steady sound that starts in a pause can
+//! raise it by a few dB once, until [`NoiseFloor`] has caught up with it.
+//! The gain is ramped linearly across each frame, and a per-frame peak
+//! limiter keeps the output within +-0.98 without added latency. Because the
+//! limiter has no look-ahead, a loud onset can step the gain at the start of
+//! its frame.
 //!
 //! The processor is never a passthrough: even at 0 dB it limits peaks and
 //! replaces non-finite samples. Callers must skip it when the AGC is off.
@@ -33,7 +35,7 @@ const FLOOR_INITIAL_DB: f32 = -96.0;
 const FLOOR_RISE_DB_PER_FRAME: f32 = 0.5;
 
 /// Slow tracker of the background level in dBFS: it follows a falling level
-/// at once and rises by at most [`FLOOR_RISE_DB_PER_FRAME`] per frame.
+/// at once and rises by at most 0.5 dB per frame.
 pub struct NoiseFloor {
     floor_db: f32,
 }

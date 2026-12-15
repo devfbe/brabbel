@@ -36,8 +36,8 @@ small and looks at home on a modern GNOME desktop.
 - **Automatic gain** ("Automatic Gain" in the audio popover, on by default)
   raises a quiet microphone toward a steady speaking level. It adapts while
   you speak and does not raise the gain while you are silent; "Maximum
-  Amplification" (0–30 dB, default 20 dB) limits it. The meter and the voice-activation
-  threshold see the level before the gain
+  Amplification" (0–30 dB, default 20 dB) limits it. The meter and the
+  voice-activation threshold see the level before the gain
 - **Channel tree** with live talking indicators, mute and deafen state;
   click a channel to join it. Avatars get a talking ring, branches show
   how many people are in them, empty branches collapse to "· N channels"
