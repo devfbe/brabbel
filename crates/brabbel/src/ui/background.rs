@@ -171,6 +171,8 @@ impl App {
                 header: "Reconnecting …".to_string(),
                 muted: retry.muted || retry.deafened,
                 deafened: retry.deafened,
+                transmitting: false,
+                reconnecting: true,
                 attention,
             });
         }
@@ -187,6 +189,8 @@ impl App {
             header,
             muted: conn.muted || conn.deafened,
             deafened: conn.deafened,
+            transmitting: conn.own.is_some_and(|own| conn.talking.contains(&own)),
+            reconnecting: false,
             attention,
         })
     }

@@ -14,6 +14,7 @@ use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{MenuItem, OfflineReason, Status, ToolTip};
 
 use crate::APP_ID;
+use crate::status_icon::{self, Look};
 
 /// What the tray shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +23,28 @@ pub struct TrayState {
     pub header: String,
     pub muted: bool,
     pub deafened: bool,
+    /// The microphone is sending.
+    pub transmitting: bool,
+    /// Waiting to reconnect.
+    pub reconnecting: bool,
     /// Unread private messages.
     pub attention: bool,
+}
+
+impl TrayState {
+    fn look(&self) -> Look {
+        if self.reconnecting {
+            Look::Reconnecting
+        } else if self.deafened {
+            Look::Deafened
+        } else if self.muted {
+            Look::Muted
+        } else if self.transmitting {
+            Look::Sending
+        } else {
+            Look::Idle
+        }
+    }
 }
 
 /// What the user asked for through the tray.
@@ -149,16 +170,8 @@ impl ksni::Tray for TrayIcon {
         "brabbel".into()
     }
 
-    fn icon_name(&self) -> String {
-        APP_ID.into()
-    }
-
-    fn overlay_icon_name(&self) -> String {
-        if self.state.muted {
-            "microphone-disabled-symbolic".into()
-        } else {
-            String::new()
-        }
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        status_icon::pixmaps(self.state.look(), self.state.attention)
     }
 
     fn status(&self) -> Status {
@@ -169,8 +182,8 @@ impl ksni::Tray for TrayIcon {
         }
     }
 
-    fn attention_icon_name(&self) -> String {
-        APP_ID.into()
+    fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon_pixmap()
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -271,8 +284,25 @@ mod tests {
             header: "Server · Lobby".into(),
             muted,
             deafened,
+            transmitting: false,
+            reconnecting: false,
             attention: false,
         }
+    }
+
+    #[test]
+    fn look_follows_state() {
+        use crate::status_icon::Look;
+        let mut s = state(false, false);
+        assert_eq!(s.look(), Look::Idle);
+        s.transmitting = true;
+        assert_eq!(s.look(), Look::Sending);
+        s.muted = true;
+        assert_eq!(s.look(), Look::Muted);
+        s.deafened = true;
+        assert_eq!(s.look(), Look::Deafened);
+        s.reconnecting = true;
+        assert_eq!(s.look(), Look::Reconnecting);
     }
 
     #[test]

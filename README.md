@@ -178,6 +178,10 @@ before you confirm.
 
 ## Tray icon
 
+The tray icon shows whether you are heard, even with the window closed: green
+while the microphone sends, grey while it is open and quiet, red when muted or
+deafened, and a blue dot for unread private messages.
+
 The tray icon uses the StatusNotifierItem protocol. KDE Plasma shows it out of the
 box. On GNOME it needs the AppIndicator extension, otherwise brabbel runs
 without a tray icon. Without a tray icon, closing the window disconnects and

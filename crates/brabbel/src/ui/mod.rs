@@ -1153,6 +1153,7 @@ impl App {
             return;
         };
         let mut lost = false;
+        let mut transmit_changed = false;
         if let Some(engine) = &conn.engine {
             self.session.set_level(engine.meter.level_db());
             for event in engine.events.try_iter() {
@@ -1160,6 +1161,7 @@ impl App {
                     AudioEvent::Talking(change) => (Some(change.session), change.talking),
                     AudioEvent::Transmitting(on) => {
                         self.session.set_transmitting(on);
+                        transmit_changed = true;
                         (conn.own, on)
                     }
                     AudioEvent::TargetFailed(kind) => {
@@ -1211,6 +1213,10 @@ impl App {
                 filter,
                 &self.user_prefs.borrow(),
             );
+        }
+        drop(conn_ref);
+        if transmit_changed || lost {
+            self.update_tray();
         }
     }
 }

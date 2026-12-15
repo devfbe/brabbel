@@ -29,6 +29,15 @@ registers without a well-known bus name, which the sandbox would refuse.
 Flatpak gets
 `--talk-name=org.kde.StatusNotifierWatcher`, the only new permission.
 
+The icon is drawn with cairo and handed over as pixmaps instead of an icon
+name: hosts look icon names up in their own theme, which does not know
+brabbel's icon outside an installed package, and a pixmap needs no theme
+at all. It is the speech bubble of the app icon on a disc: grey while the
+microphone is open, green while it sends (voice activation or push to
+talk), red and crossed out when muted, with a headphones badge when
+deafened, faded while waiting to reconnect, and with a blue dot for unread
+private messages. The colors read on light and dark panels alike.
+
 Notifications use `gio::Notification`. They go through the portal in a
 sandbox, carry the application icon and can trigger an application action
 (`app.open-conversation`) when clicked. One notification id per

@@ -4,6 +4,7 @@ mod html;
 mod image;
 mod notify;
 mod rich_text;
+mod status_icon;
 mod store;
 mod tray;
 mod ui;
