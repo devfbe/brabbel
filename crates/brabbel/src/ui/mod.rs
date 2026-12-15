@@ -6,6 +6,7 @@ mod dialogs;
 mod push_to_talk;
 mod server_list;
 mod session;
+mod tree;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
