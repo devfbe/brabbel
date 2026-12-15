@@ -103,11 +103,36 @@ pub fn session_end_text(err: &SessionError, reconnecting: bool) -> Option<String
     }
 }
 
-/// A plain-text body as notification servers take it: those advertising
-/// `body-markup` would render tags, so `&`, `<` and `>` are escaped. Escape
-/// after shortening, so no entity is cut in half.
+/// A plain-text body as freedesktop notification servers take it: those
+/// advertising `body-markup` would render tags, so `&`, `<` and `>` are
+/// escaped, and nothing else. Escape after shortening, so no entity is cut
+/// in half.
 pub fn body_for_server(text: &str) -> String {
-    gtk::glib::markup_escape_text(text).to_string()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether GLib sends notifications through its freedesktop backend, the
+/// only one whose servers may read the body as markup. Mirrors GLib's
+/// choice: the backend named in `GNOTIFICATION_BACKEND` if it is usable,
+/// then the portal, then the GTK backend if `org.gtk.Notifications` has an
+/// owner, and freedesktop last.
+pub fn uses_freedesktop_backend(forced: Option<&str>, portal: bool, gtk_server: bool) -> bool {
+    match forced {
+        Some("freedesktop") => return true,
+        Some("portal") if portal => return false,
+        Some("gtk") if gtk_server => return false,
+        _ => {}
+    }
+    !portal && !gtk_server
 }
 
 /// Plain text of a received HTML message for a notification body: images
@@ -199,6 +224,7 @@ mod tests {
     use super::{
         NotifyKind, body_for_server, conversation_id, mentions, notification_body,
         notifies_message, parse_target, session_end_text, should_notify, target_param,
+        uses_freedesktop_backend,
     };
     use crate::store::NotificationSettings;
     use brabbel_session::{SessionError, TextTarget};
@@ -209,8 +235,26 @@ mod tests {
         assert_eq!(text, "<a href=\"http://evil\">x</a> & more");
         assert_eq!(
             body_for_server(&text),
-            "&lt;a href=&quot;http://evil&quot;&gt;x&lt;/a&gt; &amp; more"
+            "&lt;a href=\"http://evil\"&gt;x&lt;/a&gt; &amp; more"
         );
+        assert_eq!(body_for_server("don't say \"hi\""), "don't say \"hi\"");
+    }
+
+    #[test]
+    fn freedesktop_backend_follows_glib_order() {
+        // Nothing else there: the freedesktop fallback.
+        assert!(uses_freedesktop_backend(None, false, false));
+        // The portal comes first, then GNOME Shell's org.gtk.Notifications.
+        assert!(!uses_freedesktop_backend(None, true, false));
+        assert!(!uses_freedesktop_backend(None, false, true));
+        assert!(!uses_freedesktop_backend(None, true, true));
+        // GNOTIFICATION_BACKEND wins if the backend it names is usable.
+        assert!(uses_freedesktop_backend(Some("freedesktop"), true, true));
+        assert!(!uses_freedesktop_backend(Some("gtk"), false, true));
+        assert!(uses_freedesktop_backend(Some("gtk"), false, false));
+        assert!(!uses_freedesktop_backend(Some("portal"), true, false));
+        assert!(!uses_freedesktop_backend(Some("portal"), false, true));
+        assert!(uses_freedesktop_backend(Some("unknown"), false, false));
     }
 
     #[test]

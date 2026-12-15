@@ -13,7 +13,7 @@ use super::{App, channel_name};
 use crate::html::to_plain_text;
 use crate::notify::{
     NotifyKind, body_for_server, conversation_id, mentions, notification_body, notifies_message,
-    parse_target, session_end_text, should_notify, target_param,
+    parse_target, session_end_text, should_notify, target_param, uses_freedesktop_backend,
 };
 use crate::tray::{Tray, TrayEvent, TrayState};
 
@@ -30,6 +30,9 @@ pub struct Background {
     hold: Option<gio::ApplicationHoldGuard>,
     /// Private messages or mentions arrived while the window was not active.
     attention: bool,
+    /// GLib sends notifications to a freedesktop server, which may read the
+    /// body as markup.
+    escape_bodies: bool,
     /// Conversation notifications on screen, by notification id.
     shown: HashMap<String, TextTarget>,
 }
@@ -82,6 +85,24 @@ impl App {
             application.add_action(&quit);
             application.set_accels_for_action("app.quit", &["<Control>q"]);
         }
+        self.find_notification_backend();
+    }
+
+    /// Learns once, without blocking, whether notification bodies need
+    /// escaping.
+    fn find_notification_backend(self: &Rc<Self>) {
+        let forced = std::env::var("GNOTIFICATION_BACKEND").ok();
+        // GLib's portal check outside a sandbox.
+        let portal = crate::sandboxed()
+            || std::env::var("GIO_USE_PORTALS").is_ok_and(|v| v.starts_with('1'));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let gtk_server = gtk_notifications_owned().await;
+            if let Some(app) = weak.upgrade() {
+                app.background.borrow_mut().escape_bodies =
+                    uses_freedesktop_backend(forced.as_deref(), portal, gtk_server);
+            }
+        });
     }
 
     /// Whether closing the window keeps the session running: connected or
@@ -377,12 +398,12 @@ impl App {
         };
         let notification = gio::Notification::new(title);
         if !body.is_empty() {
-            // The portal takes the body as plain text; the freedesktop
-            // backend's servers may read it as markup.
-            if crate::sandboxed() {
-                notification.set_body(Some(body));
-            } else {
+            // The portal and GNOME Shell take the body as plain text;
+            // freedesktop servers may read it as markup.
+            if self.background.borrow().escape_bodies {
                 notification.set_body(Some(&body_for_server(body)));
+            } else {
+                notification.set_body(Some(body));
             }
         }
         if let Some(target) = target {
@@ -434,6 +455,28 @@ impl App {
             application.withdraw_notification(&id);
         }
     }
+}
+
+/// Whether `org.gtk.Notifications` has an owner on the session bus, which
+/// makes GLib use its GTK backend.
+async fn gtk_notifications_owned() -> bool {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return false;
+    };
+    bus.call_future(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        Some(&("org.gtk.Notifications",).to_variant()),
+        Some(glib::VariantTy::new("(b)").expect("valid type")),
+        gio::DBusCallFlags::NONE,
+        -1,
+    )
+    .await
+    .ok()
+    .and_then(|reply| reply.get::<(bool,)>())
+    .is_some_and(|(owned,)| owned)
 }
 
 /// Whether the window may go away while the session runs on: only the tray
