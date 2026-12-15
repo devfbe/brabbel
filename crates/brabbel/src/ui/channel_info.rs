@@ -200,17 +200,7 @@ pub fn show(
 impl ChannelCard {
     /// Points the card at `widget`, which must be inside the card's parent.
     pub fn point_at(&self, widget: &impl IsA<gtk::Widget>) {
-        let Some(parent) = self.popover.parent() else {
-            return;
-        };
-        if let Some(bounds) = widget.compute_bounds(&parent) {
-            self.popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-                bounds.x() as i32,
-                bounds.y() as i32,
-                bounds.width() as i32,
-                bounds.height() as i32,
-            )));
-        }
+        point_at(&self.popover, widget);
     }
 
     pub fn is_open(&self) -> bool {
@@ -284,6 +274,21 @@ impl ChannelCard {
                 .css_classes(["title-3"])
                 .build(),
         );
+    }
+}
+
+/// Points `popover` at `widget`, which must be inside the popover's parent.
+pub(super) fn point_at(popover: &gtk::Popover, widget: &impl IsA<gtk::Widget>) {
+    let Some(parent) = popover.parent() else {
+        return;
+    };
+    if let Some(bounds) = widget.compute_bounds(&parent) {
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+            bounds.x() as i32,
+            bounds.y() as i32,
+            bounds.width() as i32,
+            bounds.height() as i32,
+        )));
     }
 }
 

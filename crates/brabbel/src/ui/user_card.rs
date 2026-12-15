@@ -8,7 +8,7 @@ use gtk::{gio, glib};
 
 use super::avatar;
 use super::channel_info::{
-    MAX_PICTURES, append_blocks, clear, decode_pictures, dim_label, limit_pictures,
+    self, MAX_PICTURES, append_blocks, clear, decode_pictures, dim_label, limit_pictures,
 };
 use crate::rich_text;
 use crate::store::UserPrefs;
@@ -249,17 +249,7 @@ impl UserCard {
 
     /// Points the card at `widget`, which must be inside the card's parent.
     pub fn point_at(&self, widget: &impl IsA<gtk::Widget>) {
-        let Some(parent) = self.popover.parent() else {
-            return;
-        };
-        if let Some(bounds) = widget.compute_bounds(&parent) {
-            self.popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-                bounds.x() as i32,
-                bounds.y() as i32,
-                bounds.width() as i32,
-                bounds.height() as i32,
-            )));
-        }
+        channel_info::point_at(&self.popover, widget);
     }
 
     pub fn is_open(&self) -> bool {
