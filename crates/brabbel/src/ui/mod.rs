@@ -379,6 +379,7 @@ impl App {
     fn disconnect(&self) {
         // Events of the old session are ignored from now on.
         self.generation.set(self.generation.get() + 1);
+        self.session.close_channel_info();
         if let Some(conn) = self.conn.borrow_mut().take() {
             conn.handle.send(Command::Disconnect);
             // Dropping the engine stops the audio threads.
@@ -508,7 +509,7 @@ impl App {
 
     fn on_channel_updated(&self, channel: brabbel_session::Channel) {
         let id = channel.id;
-        let arrived = {
+        let (arrived, changed) = {
             let mut conn = self.conn.borrow_mut();
             let Some(conn) = conn.as_mut() else { return };
             if let Some(hash) = &channel.description_hash
@@ -520,12 +521,18 @@ impl App {
             }
             let arrived = (!channel.description_pending() && conn.description_requests.remove(&id))
                 .then(|| channel.description.clone());
+            let changed = conn.model.channels.get(&id).is_some_and(|old| {
+                old.description_hash != channel.description_hash
+                    || old.description != channel.description
+            });
             conn.model.channels.insert(id, channel);
             conn.tree_dirty = true;
-            arrived
+            (arrived, changed)
         };
         if let Some(description) = arrived {
             self.session.update_channel_info(id, &description);
+        } else if changed && self.session.is_channel_info_open(id) {
+            self.request_channel_description(id);
         }
         self.update_channel_title();
     }
@@ -611,6 +618,7 @@ impl App {
             return;
         };
         drop(conn.engine);
+        self.session.close_channel_info();
         self.servers.borrow().set_connecting(None);
         if self.nav.visible_page().and_then(|p| p.tag()).as_deref() == Some("session") {
             self.nav.pop_to_tag("servers");

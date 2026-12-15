@@ -407,9 +407,7 @@ impl SessionPage {
         self.expanded.borrow_mut().clear();
         self.unfolded.borrow_mut().clear();
         *self.address.borrow_mut() = (server.host.clone(), server.port);
-        if let Some((_, card)) = self.info_card.borrow_mut().take() {
-            card.close();
-        }
+        self.close_channel_info();
         self.updating.set(true);
         self.with_people
             .set_active(filter == TreeFilter::WithPeople);
@@ -521,11 +519,23 @@ impl SessionPage {
 
     /// Refreshes the open info card of channel `id` with its description.
     pub fn update_channel_info(&self, id: u32, description: &str) {
-        if let Some((open, card)) = self.info_card.borrow().as_ref()
-            && *open == id
-            && card.is_open()
+        if self.is_channel_info_open(id)
+            && let Some((_, card)) = self.info_card.borrow().as_ref()
         {
             card.set_description(description);
+        }
+    }
+
+    pub fn is_channel_info_open(&self, id: u32) -> bool {
+        self.info_card
+            .borrow()
+            .as_ref()
+            .is_some_and(|(open, card)| *open == id && card.is_open())
+    }
+
+    pub fn close_channel_info(&self) {
+        if let Some((_, card)) = self.info_card.borrow_mut().take() {
+            card.close();
         }
     }
 

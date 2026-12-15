@@ -34,9 +34,12 @@ hash is never fetched again. Nothing is persisted.
 
 The card takes the first embedded `data:` picture as its header image
 (`channel_info::split_header_image`, a single linear pass over the HTML)
-and renders the rest through `rich_text`. Splitting and rendering run on a
-worker thread (`gio::spawn_blocking`); a spinner fills the card until the
-blob has arrived and is rendered. Pictures are decoded only through
+and renders the rest through `rich_text`, keeping at most four of its
+pictures ("N more pictures" stands for the others). Splitting, rendering
+and dropping the extra pictures run on a worker thread
+(`gio::spawn_blocking`); a spinner fills the card until the blob has
+arrived and is rendered. When the description of a channel with an open
+card changes, the card asks for it again. Pictures are decoded only through
 `crate::image`, and remote pictures are never loaded.
 
 ## Consequences

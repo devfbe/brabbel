@@ -15,6 +15,8 @@ const CARD_WIDTH: i32 = 340;
 const HEADER_HEIGHT: i32 = 120;
 /// Longer descriptions scroll.
 const MAX_DESCRIPTION_HEIGHT: i32 = 320;
+/// Pictures decoded on the main thread are slow; the card shows only a few.
+const MAX_PICTURES: usize = 4;
 
 /// What the card shows about a channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,14 +218,15 @@ impl ChannelCard {
         glib::spawn_future_local(async move {
             let rendered = gio::spawn_blocking(move || {
                 let (image, rest) = split_header_image(&html);
-                (image, rich_text::render(&rest))
+                let (blocks, hidden) = limit_pictures(rich_text::render(&rest), MAX_PICTURES);
+                (image, blocks, hidden)
             })
             .await;
             if current.get() != generation {
                 return;
             }
             clear(&description);
-            let Ok((image, blocks)) = rendered else {
+            let Ok((image, blocks, hidden)) = rendered else {
                 description.append(&dim_label("The description could not be shown."));
                 return;
             };
@@ -245,6 +248,11 @@ impl ChannelCard {
                     }
                     Block::Image(bytes) => description.append(&chat::picture(&bytes)),
                 }
+            }
+            match hidden {
+                0 => {}
+                1 => description.append(&dim_label("1 more picture")),
+                n => description.append(&dim_label(&format!("{n} more pictures"))),
             }
         });
     }
@@ -273,6 +281,22 @@ impl ChannelCard {
                 .build(),
         );
     }
+}
+
+/// Keeps the text and the first `max` pictures; returns how many were dropped.
+fn limit_pictures(blocks: Vec<Block>, max: usize) -> (Vec<Block>, usize) {
+    let mut pictures = 0;
+    let kept = blocks
+        .into_iter()
+        .filter(|block| match block {
+            Block::Image(_) => {
+                pictures += 1;
+                pictures <= max
+            }
+            Block::Markup(_) => true,
+        })
+        .collect();
+    (kept, pictures.saturating_sub(max))
 }
 
 /// The header picture, cover-fit, with the channel name over it.
@@ -503,6 +527,27 @@ mod tests {
             .filter(|b| matches!(b, Block::Image(_)))
             .count();
         assert_eq!(images, 49);
+    }
+
+    #[test]
+    fn card_shows_only_a_few_pictures() {
+        let mut blocks = vec![Block::Markup("intro".into())];
+        for i in 0..10u8 {
+            blocks.push(Block::Image(vec![i]));
+            blocks.push(Block::Markup(format!("text {i}")));
+        }
+        let (kept, hidden) = limit_pictures(blocks, 4);
+        assert_eq!(hidden, 6);
+        let images: Vec<_> = kept
+            .iter()
+            .filter_map(|b| match b {
+                Block::Image(bytes) => Some(bytes[0]),
+                Block::Markup(_) => None,
+            })
+            .collect();
+        assert_eq!(images, [0, 1, 2, 3]);
+        // All text stays.
+        assert_eq!(kept.len(), 4 + 11);
     }
 
     #[test]
