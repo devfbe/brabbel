@@ -38,7 +38,7 @@ small and looks at home on a modern GNOME desktop.
   certificate, so they survive a name change; users without a certificate
   get session-only settings
 - **Automatic reconnect** with backoff (1 s up to 30 s): a banner offers
-  "Reconnect Now" and "Cancel", and brabbel rejoins your channel and
+  "Now" and "Cancel", and brabbel rejoins your channel and
   restores mute and deafen. It stops on errors that retrying cannot fix,
   such as a wrong password or a ban
 - **Notifications** for private messages and mentions by default, optional
@@ -153,9 +153,11 @@ registered with the official Mumble client, import its certificate:
 2. Confirm the replacement. Your current identity is saved as a backup
    first and can be restored on the same page.
 
-In the Flatpak the sandbox hides the official client's files, so a file
-chooser opens in `~/.config/Mumble/Mumble`; select the file there. If you
-exported the certificate from Mumble instead, use Import → From a File….
+In the Flatpak the sandbox hides the official client's files, so brabbel
+opens a file chooser titled "Choose the Mumble Settings File" in
+`~/.config/Mumble/Mumble`; select the `Mumble` settings file there. This is
+a different file from the `.p12` that Import → From a File… takes, which you
+use if you exported the certificate from Mumble instead.
 
 If a server refuses a registered name because the certificate differs,
 brabbel explains it and offers this import. Nothing is sent to a server
@@ -163,8 +165,9 @@ before you confirm.
 
 ## Tray icon
 
-The tray icon uses the StatusNotifierItem protocol. On GNOME it needs the
-AppIndicator extension, otherwise brabbel runs without a tray icon. The
+The tray icon uses the StatusNotifierItem protocol. KDE Plasma shows it out of the
+box. On GNOME it needs the AppIndicator extension, otherwise brabbel runs
+without a tray icon. The
 Flatpak already has the permission
 `--talk-name=org.kde.StatusNotifierWatcher`; if you build your own
 manifest, add it.
