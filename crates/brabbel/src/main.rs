@@ -2,8 +2,10 @@
 
 mod html;
 mod image;
+mod notify;
 mod rich_text;
 mod store;
+mod tray;
 mod ui;
 
 use adw::prelude::*;
