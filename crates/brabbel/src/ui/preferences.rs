@@ -100,22 +100,22 @@ fn identity_group(
         .build();
     match current.as_ref().and_then(|i| i.details().ok()) {
         Some(details) => {
+            let since = app.store.identity_meta().since;
             let name = details.common_name.unwrap_or_else(|| "Unnamed".to_string());
             text.append(
                 &gtk::Label::builder()
                     .label(name)
                     .xalign(0.0)
                     .wrap(true)
-                    .selectable(true)
                     .css_classes(["title-3"])
                     .build(),
             );
             text.append(
                 &gtk::Label::builder()
                     .label(format!(
-                        "{} · created {} · {}",
+                        "{} · in use since {} · {}",
                         key_type_text(details.key_type),
-                        date_text(details.not_before),
+                        date_text(since),
                         source_text(app.store.identity_meta().source)
                     ))
                     .xalign(0.0)
@@ -127,7 +127,8 @@ fn identity_group(
                 &gtk::Label::builder()
                     .label(identicon::group_fingerprint(&fingerprint))
                     .xalign(0.0)
-                    .selectable(true)
+                    .wrap(true)
+                    .selectable(false)
                     .css_classes(["fingerprint", "caption"])
                     .build(),
             );

@@ -15,6 +15,8 @@ use crate::store::{IdentityBackup, IdentitySource, MumbleImportError, mumble_set
 /// Called when a flow is over, whatever its outcome.
 pub type Done = Rc<dyn Fn()>;
 
+/// Largest identity file (.p12, .pfx, .pem) that is read.
+const MAX_IDENTITY_FILE_BYTES: u64 = 1024 * 1024;
 const EXPORT_FILE_NAME: &str = "brabbel-identity.p12";
 
 /// Whether the app runs in Flatpak, which hides the official client's files.
@@ -47,6 +49,7 @@ fn mumble_error_text(error: &MumbleImportError) -> String {
         MumbleImportError::NotFound | MumbleImportError::NoCertificate => {
             "No Mumble 1.5 certificate found".to_string()
         }
+        MumbleImportError::TooLarge => "The file is too large".to_string(),
         MumbleImportError::Invalid(e) => import_error_text(e),
     }
 }
@@ -78,10 +81,15 @@ impl App {
             .title("Identity replaced. It is used from the next connection on.")
             .button_label("Reconnect Now")
             .timeout(10)
+            .use_markup(false)
             .build();
         let weak = Rc::downgrade(self);
+        let generation = self.generation.get();
         toast.connect_button_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
+            if app.generation.get() != generation {
+                return;
+            }
             let target = app
                 .conn
                 .borrow()
@@ -111,6 +119,7 @@ impl App {
     }
 
     pub(super) fn confirm_register(self: &Rc<Self>) {
+        let generation = self.generation.get();
         let name = {
             let conn = self.conn.borrow();
             match conn.as_ref().and_then(|c| c.own_user()) {
@@ -139,7 +148,17 @@ impl App {
         dialog.connect_response(None, move |_, response| {
             let Some(app) = weak.upgrade() else { return };
             match response {
-                "register" => app.send(Command::Register),
+                "register" => {
+                    let still_unregistered = app
+                        .conn
+                        .borrow()
+                        .as_ref()
+                        .and_then(|c| c.own_user())
+                        .is_some_and(|u| u.user_id.is_none());
+                    if app.generation.get() == generation && still_unregistered {
+                        app.send(Command::Register);
+                    }
+                }
                 "export" => {
                     let again = Rc::downgrade(&app);
                     export(
@@ -327,6 +346,23 @@ pub fn import_from_file(app: &Rc<App>, parent: &gtk::Widget, done: Done) {
         let Ok(file) = dialog.open_future(Some(&app.window)).await else {
             return done();
         };
+        let size = file
+            .query_info_future(
+                "standard::size",
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .await
+            .map(|info| info.size())
+            .unwrap_or(0);
+        if size as u64 > MAX_IDENTITY_FILE_BYTES {
+            dialogs::error_dialog(
+                &parent,
+                "Could Not Import the File",
+                "The file is too large",
+            );
+            return done();
+        }
         let bytes = match file.load_contents_future().await {
             Ok((bytes, _)) => bytes.to_vec(),
             Err(e) => {

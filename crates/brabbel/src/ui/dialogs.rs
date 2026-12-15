@@ -246,7 +246,9 @@ pub fn identity_summary(identity: &Identity) -> gtk::Widget {
         &gtk::Label::builder()
             .label(identicon::group_fingerprint(&fingerprint))
             .xalign(0.0)
-            .selectable(true)
+            .wrap(true)
+            .max_width_chars(24)
+            .selectable(false)
             .css_classes(["fingerprint", "dim-label", "caption"])
             .build(),
     );

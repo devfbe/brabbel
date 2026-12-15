@@ -196,9 +196,14 @@ pub enum MumbleImportError {
     NotFound,
     #[error("No Mumble 1.5 certificate found")]
     NoCertificate,
+    #[error("The file is too large")]
+    TooLarge,
     #[error(transparent)]
     Invalid(IdentityError),
 }
+
+/// Largest `mumble_settings.json` that is read.
+pub const MAX_MUMBLE_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The official client's (1.5 and newer) settings file.
 pub fn mumble_settings_path() -> PathBuf {
@@ -212,7 +217,17 @@ pub fn mumble_settings_path() -> PathBuf {
 /// file with an empty password.
 pub fn read_mumble_certificate(path: &Path) -> Result<Identity, MumbleImportError> {
     use base64::Engine;
-    let text = match std::fs::read_to_string(path) {
+    use std::io::Read;
+    let read = std::fs::File::open(path).and_then(|file| {
+        let mut text = String::new();
+        file.take(MAX_MUMBLE_SETTINGS_BYTES + 1)
+            .read_to_string(&mut text)?;
+        Ok(text)
+    });
+    let text = match read {
+        Ok(text) if text.len() as u64 > MAX_MUMBLE_SETTINGS_BYTES => {
+            return Err(MumbleImportError::TooLarge);
+        }
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(MumbleImportError::NotFound);
@@ -737,6 +752,18 @@ mod tests {
         assert!(matches!(
             read_mumble_certificate(&path),
             Err(MumbleImportError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn oversized_mumble_settings_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mumble_settings.json");
+        let filler = " ".repeat(MAX_MUMBLE_SETTINGS_BYTES as usize + 1);
+        std::fs::write(&path, filler).unwrap();
+        assert!(matches!(
+            read_mumble_certificate(&path),
+            Err(MumbleImportError::TooLarge)
         ));
     }
 
