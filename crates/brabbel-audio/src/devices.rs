@@ -206,7 +206,8 @@ impl DeviceMonitor {
             Ok(Err(err)) => err,
             Err(_) => "no response from PipeWire".into(),
         };
-        // The thread may still be stuck connecting; don't wait for it.
+        // Don't join: the thread may still be connecting. It is not leaked,
+        // because the queued quit stops its loop once it gets there.
         let _ = quit_tx.send(());
         Err(AudioError::PipeWire(err))
     }
@@ -545,5 +546,59 @@ mod tests {
         t.remove(10);
         assert!(t.list().is_empty());
         t.remove(99);
+    }
+
+    #[test]
+    fn monitor_reports_after_sync_and_only_on_change() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut state = MonitorState {
+            table: DeviceTable::default(),
+            synced: false,
+            reported: None,
+            on_change: {
+                let calls = calls.clone();
+                move |list: Vec<AudioDevice>| calls.borrow_mut().push(list)
+            },
+        };
+        state.report();
+        state.table.add_node(
+            10,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "n"),
+                ("device.id", "7"),
+            ]),
+        );
+        state.report();
+        assert!(calls.borrow().is_empty());
+
+        state.table.remove(10);
+        state.synced = true;
+        state.report();
+        assert_eq!(*calls.borrow(), [Vec::<AudioDevice>::new()]);
+
+        state.report();
+        state.table.remove(99);
+        state.report();
+        assert_eq!(calls.borrow().len(), 1);
+
+        state.table.add_node(
+            10,
+            &props(&[
+                ("media.class", "Audio/Sink"),
+                ("node.name", "n"),
+                ("device.id", "7"),
+            ]),
+        );
+        state.report();
+        assert_eq!(calls.borrow().len(), 2);
+        state
+            .table
+            .add_device(7, &props(&[("device.name", "card")]));
+        state.report();
+        state.report();
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2][0].device_name.as_deref(), Some("card"));
     }
 }
