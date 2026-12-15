@@ -98,13 +98,27 @@ impl Watch {
         kind: DeviceKind,
         stored: &DeviceSetting,
         devices: &[AudioDevice],
-    ) -> Option<String> {
-        if self.debounce.is_none() {
-            return effective_target(kind, Some(stored), devices);
-        }
+    ) -> Start {
         let found = resolve(kind, &stored.node, stored.device.as_deref(), devices);
-        self.wanted(found).flatten()
+        let target = if self.debounce.is_none() {
+            effective_target(kind, Some(stored), devices)
+        } else {
+            self.wanted(found).flatten()
+        };
+        // While a disappearance settles, its own notice follows.
+        let settling = self.debounce.is_some() && self.present;
+        Start {
+            target,
+            missing: found.is_none() && !settling,
+        }
     }
+}
+
+/// Where a stream started now connects.
+struct Start {
+    target: Option<String>,
+    /// The stored device is gone, so the stream uses the system default.
+    missing: bool,
 }
 
 /// A settled change of the stored device, shown during a session.
@@ -237,19 +251,34 @@ impl App {
 
     /// Where a new engine connects its streams, as far as presence has
     /// settled; a stored device that is missing gives the system default.
-    pub(super) fn device_targets(&self) -> StreamTargets {
+    /// Also returns the kinds whose stored device is missing.
+    pub(super) fn device_targets(&self) -> (StreamTargets, Vec<DeviceKind>) {
         let config = self.config.borrow();
         let list = self.devices.list.borrow();
-        let target = |kind| {
+        let mut missing = Vec::new();
+        let mut target = |kind| {
             let mut watch = self.devices.watch(kind).borrow_mut();
-            let target = setting(&config.audio, kind)
-                .and_then(|stored| watch.start_target(kind, stored, &list));
+            let start =
+                setting(&config.audio, kind).map(|stored| watch.start_target(kind, stored, &list));
+            // Before the first list nothing is known to be missing.
+            if start.as_ref().is_some_and(|s| s.missing) && self.devices.received.get() {
+                missing.push(kind);
+            }
+            let target = start.and_then(|s| s.target);
             watch.applied = target.clone();
             target
         };
-        StreamTargets {
+        let targets = StreamTargets {
             input: target(DeviceKind::Input),
             output: target(DeviceKind::Output),
+        };
+        (targets, missing)
+    }
+
+    /// Tells the user that the stored devices of `kinds` are not connected.
+    pub(super) fn notify_missing_devices(&self, kinds: &[DeviceKind]) {
+        for &kind in kinds {
+            self.toast(&Notice::Gone(self.device_label(kind)).text());
         }
     }
 
@@ -571,6 +600,7 @@ mod tests {
         assert_eq!(
             watch
                 .start_target(DeviceKind::Input, &stored, &list)
+                .target
                 .as_deref(),
             Some("mic.a")
         );
@@ -581,7 +611,10 @@ mod tests {
         watch.reset(None);
         let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
         assert_eq!(watch.update(mic, "mic.a", t0), None);
-        assert_eq!(watch.start_target(DeviceKind::Input, &stored, &list), None);
+        assert_eq!(
+            watch.start_target(DeviceKind::Input, &stored, &list).target,
+            None
+        );
         assert_eq!(
             watch.update(mic, "mic.a", t0 + DEBOUNCE),
             Some(Notice::Back("Mic A".into()))
@@ -589,13 +622,53 @@ mod tests {
         assert_eq!(
             watch
                 .start_target(DeviceKind::Input, &stored, &list)
+                .target
                 .as_deref(),
             Some("mic.a")
         );
 
         // Just disappeared, not settled: no node to target, so the default.
         assert_eq!(watch.update(None, "mic.a", t0 + DEBOUNCE * 2), None);
-        assert_eq!(watch.start_target(DeviceKind::Input, &stored, &[]), None);
+        assert_eq!(
+            watch.start_target(DeviceKind::Input, &stored, &[]).target,
+            None
+        );
+    }
+
+    #[test]
+    fn start_reports_a_missing_stored_device() {
+        let list = list();
+        let stored = setting("mic.a", None);
+        let gone = setting("mic.gone", None);
+        let t0 = Instant::now();
+
+        // Before any presence was tracked.
+        let watch = Watch::default();
+        let start = watch.start_target(DeviceKind::Input, &gone, &list);
+        assert_eq!((start.target, start.missing), (None, true));
+        let start = watch.start_target(DeviceKind::Input, &stored, &list);
+        assert_eq!(
+            (start.target.as_deref(), start.missing),
+            (Some("mic.a"), false)
+        );
+
+        // Settled as gone.
+        let mut watch = Watch::default();
+        watch.reset(None);
+        let start = watch.start_target(DeviceKind::Input, &gone, &list);
+        assert_eq!((start.target, start.missing), (None, true));
+
+        // Just appeared, not settled: the default, but not missing.
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        watch.update(mic, "mic.a", t0);
+        let start = watch.start_target(DeviceKind::Input, &stored, &list);
+        assert_eq!((start.target, start.missing), (None, false));
+
+        // Just disappeared, not settled: its own notice follows once settled.
+        watch.update(mic, "mic.a", t0 + DEBOUNCE);
+        watch.update(None, "mic.a", t0 + DEBOUNCE * 2);
+        let start = watch.start_target(DeviceKind::Input, &stored, &[]);
+        assert_eq!((start.target, start.missing), (None, false));
     }
 
     #[test]

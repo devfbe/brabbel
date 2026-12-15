@@ -577,11 +577,12 @@ impl App {
         conn.own = Some(own_session);
         conn.connected_at = Some(Instant::now());
         conn.tree_dirty = true;
+        let (targets, missing) = self.device_targets();
         match AudioEngine::start(
             conn.handle.clone(),
             conn.audio_in.clone(),
             self.controls.clone(),
-            self.device_targets(),
+            targets,
         ) {
             Ok(engine) => conn.engine = Some(engine),
             Err(err) => {
@@ -589,7 +590,11 @@ impl App {
                 self.toast(&format!("Audio unavailable: {err}"));
             }
         }
+        let started = conn.engine.is_some();
         drop(conn_ref);
+        if started {
+            self.notify_missing_devices(&missing);
+        }
 
         self.servers.borrow().set_connecting(None);
         let retry = self.retry.borrow_mut().take();
