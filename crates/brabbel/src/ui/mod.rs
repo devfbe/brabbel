@@ -864,11 +864,9 @@ impl App {
                 name: user.name.clone(),
                 registered: user.user_id.is_some(),
                 has_certificate: user.hash.is_some(),
-                channel: match channel {
-                    Some(c) if c.name.is_empty() && c.parent.is_none() => "Root".to_string(),
-                    Some(c) => c.name.clone(),
-                    None => String::new(),
-                },
+                channel: channel
+                    .map(|c| channel_name(c).to_string())
+                    .unwrap_or_default(),
                 own: conn.own == Some(session),
                 prefs: self.user_prefs.borrow().get(&user),
                 comment: comment_or_request(conn, &user),
@@ -1122,7 +1120,7 @@ fn comment_or_request(conn: &mut Connection, user: &brabbel_session::User) -> Op
 
 /// The name a channel is shown with; the root channel often has none.
 fn channel_name(channel: &brabbel_session::Channel) -> &str {
-    if channel.name.is_empty() {
+    if channel.name.is_empty() && channel.parent.is_none() {
         "Root"
     } else {
         &channel.name
@@ -1134,5 +1132,29 @@ fn transmit_mode(push_to_talk: bool) -> TransmitMode {
         TransmitMode::PushToTalk
     } else {
         TransmitMode::VoiceActivation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brabbel_session::Channel;
+
+    use super::channel_name;
+
+    #[test]
+    fn only_the_root_channel_is_named_root() {
+        let root = Channel::default();
+        assert_eq!(channel_name(&root), "Root");
+        let unnamed = Channel {
+            id: 3,
+            parent: Some(0),
+            ..Channel::default()
+        };
+        assert_eq!(channel_name(&unnamed), "");
+        let named = Channel {
+            name: "Lobby".into(),
+            ..Channel::default()
+        };
+        assert_eq!(channel_name(&named), "Lobby");
     }
 }

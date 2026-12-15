@@ -6,10 +6,10 @@ use std::rc::Rc;
 use adw::prelude::*;
 use brabbel_session::{Channel, ServerModel, User};
 
-use super::avatar;
 use super::channel_info::ChannelInfo;
 use super::tree::{Expand, Row};
 use super::user_prefs::UserPrefsBook;
+use super::{avatar, channel_name};
 
 /// Indentation per tree level in pixels.
 const INDENT: i32 = 14;
@@ -233,14 +233,6 @@ fn channel_info(
         limit,
         description: None,
         link: String::new(),
-    }
-}
-
-fn channel_name(channel: &Channel) -> &str {
-    if channel.name.is_empty() && channel.parent.is_none() {
-        "Root"
-    } else {
-        &channel.name
     }
 }
 
