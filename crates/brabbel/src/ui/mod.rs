@@ -1085,6 +1085,16 @@ impl App {
         }
     }
 
+    /// Turns off the level meter, the transmit indicator and the talking
+    /// indicators of `talking`, for when no engine reports them.
+    fn clear_audio_indicators(&self, talking: &HashSet<u32>) {
+        for session in talking {
+            self.session.set_talking(*session, false);
+        }
+        self.session.set_level(-96.0);
+        self.session.set_transmitting(false);
+    }
+
     fn set_talk_pressed(&self, pressed: bool) {
         self.controls.set_talk_pressed(pressed);
         self.session.set_talk_active(pressed);

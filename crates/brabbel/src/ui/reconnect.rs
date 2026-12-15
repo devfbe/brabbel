@@ -194,11 +194,7 @@ impl App {
 
     /// Waits for the next attempt after `conn` was lost or an attempt failed.
     pub(super) fn wait_for_reconnect(self: &Rc<Self>, conn: &Connection) {
-        for session in &conn.talking {
-            self.session.set_talking(*session, false);
-        }
-        self.session.set_level(-96.0);
-        self.session.set_transmitting(false);
+        self.clear_audio_indicators(&conn.talking);
 
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
