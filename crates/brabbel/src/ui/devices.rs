@@ -52,6 +52,8 @@ struct Watch {
     label: Option<String>,
     /// The target the running engine was last given.
     applied: Option<String>,
+    /// Whether the stored device was in the previous list, unsettled.
+    was_present: Option<bool>,
 }
 
 impl Watch {
@@ -60,6 +62,16 @@ impl Watch {
         self.debounce = Some(Debounce::new(found.is_some()));
         self.present = found.is_some();
         self.label = found.map(|d| d.label.clone());
+        self.was_present = Some(found.is_some());
+    }
+
+    /// Feeds the current match; returns its node when the stored device is
+    /// back after a gap too short to settle. The session manager may have
+    /// moved the stream to the default meanwhile and not back.
+    fn relink(&mut self, found: Option<&AudioDevice>) -> Option<String> {
+        let was_present = self.was_present.replace(found.is_some());
+        let device = found?;
+        (was_present == Some(false) && self.present).then(|| device.node_name.clone())
     }
 
     /// Feeds the current match of the stored device; returns a notice once a
@@ -314,7 +326,8 @@ impl App {
     }
 
     /// Feeds the presence of the stored device of `kind` and moves the
-    /// stream once a change has settled.
+    /// stream once a change has settled, or back to the device after a gap
+    /// too short to settle.
     fn poll_device(self: &Rc<Self>, kind: DeviceKind, now: Instant) {
         let Some(stored) = setting(&self.config.borrow().audio, kind).cloned() else {
             return;
@@ -331,6 +344,7 @@ impl App {
         }
         let name = stored.label.as_deref().unwrap_or(&stored.node);
         let mut watch = self.devices.watch(kind).borrow_mut();
+        let relink = watch.relink(found);
         let notice = watch.update(found, name, now);
         let wanted = watch.wanted(found);
         let conn = self.conn.borrow();
@@ -342,6 +356,9 @@ impl App {
         {
             engine.set_target(kind, target.clone());
             watch.applied = target;
+        } else if let Some(node) = relink {
+            engine.set_target(kind, Some(node.clone()));
+            watch.applied = Some(node);
         }
         if let Some(notice) = notice {
             self.toast(&notice.text());
@@ -697,6 +714,46 @@ mod tests {
         watch.update(None, "mic.a", t0 + DEBOUNCE * 2);
         let start = watch.start_target(DeviceKind::Input, &stored, &[]);
         assert_eq!((start.target, start.missing), (None, false));
+    }
+
+    #[test]
+    fn quick_return_relinks_without_notice() {
+        let list = list();
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        assert_eq!(watch.relink(mic), None);
+        watch.update(mic, "mic.a", t0);
+
+        // Steady presence: nothing to do.
+        for later in [t0, t0 + DEBOUNCE, t0 + DEBOUNCE * 2] {
+            assert_eq!(watch.relink(mic), None);
+            assert_eq!(watch.update(mic, "mic.a", later), None);
+        }
+
+        // Gone for 0.5 s: the session manager may have moved the stream, so
+        // the node is given again, silently.
+        let gone = t0 + DEBOUNCE * 3;
+        assert_eq!(watch.relink(None), None);
+        assert_eq!(watch.update(None, "mic.a", gone), None);
+        assert_eq!(watch.relink(mic).as_deref(), Some("mic.a"));
+        let back = gone + Duration::from_millis(500);
+        assert_eq!(watch.update(mic, "mic.a", back), None);
+        assert_eq!(watch.relink(mic), None);
+        assert_eq!(watch.update(mic, "mic.a", back + DEBOUNCE), None);
+    }
+
+    #[test]
+    fn return_after_settled_absence_is_left_to_the_debounce() {
+        let list = list();
+        let mic = resolve(DeviceKind::Input, "mic.a", None, &list);
+        let t0 = Instant::now();
+        let mut watch = Watch::default();
+        watch.reset(None);
+        assert_eq!(watch.relink(None), None);
+        assert_eq!(watch.relink(mic), None);
+        assert_eq!(watch.update(mic, "mic.a", t0), None);
+        assert_eq!(watch.wanted(mic), Some(None));
     }
 
     #[test]

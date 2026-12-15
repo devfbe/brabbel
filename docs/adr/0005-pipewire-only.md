@@ -31,17 +31,19 @@ desktop's own tools.
 
 brabbel now offers a device choice: Preferences → Audio lists the PipeWire
 input and output nodes, and the session's audio popover links there with
-"Devices…". A chosen device is stored as its `node.name` and `device.name`
-and given to the stream as `target.object`, so the session manager links the
+"Devices…". A chosen device is stored as its `node.name` and `device.name` and
+given to the stream as `target.object`, so the session manager links the
 stream there. "System default" sets no target and still leaves routing to the
 session manager, as before. When the chosen device is missing, the stream
 connects without a target and uses the default. When it returns, the stream
 moves back to it. A change in presence must hold for about 2 s before brabbel
-acts. When the chosen device stays present under a new `node.name` (found
-by its `device.name`, as the only node of that kind with it), the stream
-moves to the new node at once, without that delay; during an ALSA profile
-change it may briefly move to another node of the same card. When several
-nodes of that kind share the `device.name`, such as the sinks of one card,
-none of them matches and the device counts as missing. The device watcher
-runs on its own PipeWire thread, and retargeting happens on the engine's
-PipeWire thread outside the process callbacks.
+acts. If the device returns sooner, brabbel gives the stream its node again
+without a notice, since the session manager may have moved the stream to the
+default meanwhile. When the chosen device stays present under a new
+`node.name` (found by its `device.name`, as the only node of that kind with
+it), the stream moves to the new node at once, without that delay; during an
+ALSA profile change it may briefly move to another node of the same card. When
+several nodes of that kind share the `device.name`, such as the sinks of one
+card, none of them matches and the device counts as missing. The device
+watcher runs on its own PipeWire thread, and retargeting happens on the
+engine's PipeWire thread outside the process callbacks.
