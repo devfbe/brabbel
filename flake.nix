@@ -55,6 +55,7 @@
             clippy
             rust-analyzer
             murmur # integration tests
+            sqlite # seeds the test server's database
           ]);
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
