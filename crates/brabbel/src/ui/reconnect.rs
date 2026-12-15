@@ -77,6 +77,12 @@ impl Retry {
     }
 }
 
+/// Whether a timer or button scheduled in `scheduled` may act on `retry`
+/// while the app is in generation `current`.
+pub fn may_act(retry: Option<&Retry>, scheduled: u64, current: u64) -> bool {
+    scheduled == current && retry.is_some_and(|retry| retry.is_current(current))
+}
+
 /// What identifies a private chat partner across a reconnect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerId {
@@ -207,9 +213,8 @@ impl App {
 
     /// Counts the wait of `generation` down and starts the attempt at zero.
     fn reconnect_tick(self: &Rc<Self>, generation: u64, remaining: u32) {
-        let current = self.generation.get();
         let attempt = match self.retry.borrow().as_ref() {
-            Some(retry) if generation == current && retry.is_current(current) => {
+            Some(retry) if may_act(Some(retry), generation, self.generation.get()) => {
                 retry.backoff.attempt()
             }
             _ => return,
@@ -233,8 +238,10 @@ impl App {
         if self.conn.borrow().is_some() {
             return;
         }
+        // "Now" and the network monitor act on the wait that is current.
+        let current = self.generation.get();
         let (index, entry, password, attempt) = match self.retry.borrow().as_ref() {
-            Some(retry) if retry.is_current(self.generation.get()) => (
+            Some(retry) if may_act(Some(retry), current, current) => (
                 retry.index,
                 retry.entry.clone(),
                 retry.password.clone(),
@@ -378,9 +385,28 @@ mod tests {
     }
 
     #[test]
-    fn stale_retry_is_ignored() {
-        let retry = Retry {
-            generation: 4,
+    fn stale_timers_do_not_act() {
+        let retry = |generation| Retry {
+            generation,
+            ..test_retry()
+        };
+        // Waiting in generation 5, scheduled then.
+        assert!(may_act(Some(&retry(5)), 5, 5));
+        // Cancelled, disconnected or quit: no retry any more.
+        assert!(!may_act(None, 5, 5));
+        // A timer of an earlier wait after "Now" started a newer attempt.
+        assert!(!may_act(Some(&retry(6)), 5, 6));
+        // A retry left behind by a newer connection.
+        assert!(!may_act(Some(&retry(5)), 5, 6));
+        // A new retry after connecting elsewhere and losing that connection.
+        assert!(!may_act(Some(&retry(9)), 5, 9));
+        // A retry that is not in the app's generation.
+        assert!(!may_act(Some(&retry(4)), 5, 5));
+    }
+
+    fn test_retry() -> Retry {
+        Retry {
+            generation: 0,
             backoff: Backoff::default(),
             channel: Some(3),
             muted: true,
@@ -394,6 +420,14 @@ mod tests {
             },
             password: None,
             peers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stale_retry_is_ignored() {
+        let retry = Retry {
+            generation: 4,
+            ..test_retry()
         };
         assert!(!retry.is_current(5));
         assert!(retry.is_current(4));
