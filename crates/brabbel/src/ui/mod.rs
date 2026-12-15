@@ -1122,7 +1122,7 @@ impl App {
         };
         // Voice that queued up meanwhile is stale.
         while conn.audio_in.try_recv().is_ok() {}
-        let (targets, _) = self.device_targets();
+        let (targets, missing) = self.device_targets();
         match AudioEngine::start(
             conn.handle.clone(),
             conn.audio_in.clone(),
@@ -1133,6 +1133,8 @@ impl App {
                 tracing::info!("audio is back");
                 conn.engine = Some(engine);
                 conn.audio_restart = None;
+                // Device notices are dropped while no engine runs.
+                self.notify_missing_devices(&missing);
             }
             Err(err) => {
                 tracing::debug!("audio not back yet: {err}");
