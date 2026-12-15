@@ -141,6 +141,9 @@ impl CapturePipeline {
                 };
             self.agc
                 .process(&mut self.denoised, agc_speech, settings.agc_max_gain_db);
+        } else {
+            // Switching the AGC on then starts from 0 dB.
+            self.agc = Agc::new();
         }
         if voiced {
             self.hold = hold;
@@ -447,6 +450,24 @@ mod tests {
             p.process(&tone(0.01, i * FRAME), &muted);
             assert_eq!(p.agc_gain_db(), gain);
         }
+    }
+
+    #[test]
+    fn agc_starts_from_zero_when_switched_back_on() {
+        let mut p = CapturePipeline::new().unwrap();
+        let on = CaptureSettings {
+            agc: true,
+            threshold_db: -60.0,
+            ..settings()
+        };
+        for i in 0..300 {
+            p.process(&tone(0.01, i * FRAME), &on);
+        }
+        assert!(p.agc_gain_db() > 5.0);
+        p.process(&tone(0.01, 300 * FRAME), &no_agc());
+        // Below the threshold, so not AGC speech: the gain cannot move.
+        p.process(&tone(0.0001, 301 * FRAME), &on);
+        assert_eq!(p.agc_gain_db(), 0.0);
     }
 
     #[test]
