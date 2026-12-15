@@ -38,7 +38,8 @@ fn notifications_page(app: &Rc<App>) -> adw::PreferencesPage {
     background.add(&setting_row(
         app,
         "Keep running when the window is closed",
-        "While connected, the call goes on and the tray icon brings the window back",
+        "While connected, the call goes on and the tray icon brings the window back. \
+         Without a tray icon, closing the window ends the call.",
         |s| &mut s.keep_running,
     ));
     let notify = adw::PreferencesGroup::builder()

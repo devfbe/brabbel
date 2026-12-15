@@ -4,11 +4,14 @@
 //! loop through an `async-channel`; widgets are never touched from the
 //! service thread.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, StandardItem};
-use ksni::{MenuItem, Status, ToolTip};
+use ksni::{MenuItem, OfflineReason, Status, ToolTip};
 
 use crate::APP_ID;
 
@@ -32,21 +35,31 @@ pub enum TrayEvent {
     SetDeafened(bool),
     Disconnect,
     Quit,
+    /// Whether the icon is shown: false while no StatusNotifierWatcher
+    /// takes it.
+    Available(bool),
 }
 
-/// Handle to the tray icon. Dropping it removes the icon.
+/// Handle to the tray icon. Dropping it removes the icon and stops its
+/// events.
 pub struct Tray {
     updates: mpsc::Sender<TrayState>,
+    live: Rc<Cell<bool>>,
 }
 
 impl Tray {
     /// Starts the tray service. `on_event` runs on the GTK main loop, so
-    /// this must be called from it. Without a StatusNotifierWatcher the
-    /// result simply ignores updates.
+    /// this must be called from it. It learns through
+    /// [`TrayEvent::Available`] whether the icon is shown.
     pub fn start(state: TrayState, on_event: impl Fn(TrayEvent) + 'static) -> Tray {
         let (event_tx, event_rx) = async_channel::unbounded();
+        let live = Rc::new(Cell::new(true));
+        let alive = live.clone();
         gtk::glib::spawn_future_local(async move {
             while let Ok(event) = event_rx.recv().await {
+                if !alive.get() {
+                    break;
+                }
                 on_event(event);
             }
         });
@@ -58,12 +71,18 @@ impl Tray {
         if let Err(error) = spawned {
             tracing::info!("tray thread not started: {error}");
         }
-        Tray { updates }
+        Tray { updates, live }
     }
 
     pub fn update(&self, state: TrayState) {
         // The service thread is gone when there is no watcher.
         let _ = self.updates.send(state);
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        self.live.set(false);
     }
 }
 
@@ -74,17 +93,32 @@ fn run_service(
     events: async_channel::Sender<TrayEvent>,
     updates: mpsc::Receiver<TrayState>,
 ) {
-    // Flatpak lets the app own only the names it was granted.
-    let spawned = TrayIcon { state, events }
+    let icon = TrayIcon {
+        state,
+        events: events.clone(),
+        offline: AtomicBool::new(false),
+    };
+    // Flatpak lets the app own only the names it was granted. A missing
+    // watcher is reported through `watcher_offline`, so one that starts
+    // later still gets the icon.
+    let spawned = icon
         .disable_dbus_name(crate::sandboxed())
+        .assume_sni_available(true)
         .spawn();
     let handle = match spawned {
         Ok(handle) => handle,
         Err(error) => {
             tracing::info!("no tray icon: {error}");
+            let _ = events.send_blocking(TrayEvent::Available(false));
             return;
         }
     };
+    // Runs under the service's lock, so it cannot overtake a watcher change.
+    handle.update(|tray| {
+        if !tray.offline.load(Ordering::Relaxed) {
+            tray.send(TrayEvent::Available(true));
+        }
+    });
     while let Ok(state) = updates.recv() {
         if handle.update(|tray| tray.state = state).is_none() {
             return;
@@ -96,6 +130,8 @@ fn run_service(
 struct TrayIcon {
     state: TrayState,
     events: async_channel::Sender<TrayEvent>,
+    /// No watcher shows the icon.
+    offline: AtomicBool,
 }
 
 impl TrayIcon {
@@ -151,6 +187,19 @@ impl ksni::Tray for TrayIcon {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         build_menu(&self.state)
+    }
+
+    fn watcher_online(&self) {
+        self.offline.store(false, Ordering::Relaxed);
+        self.send(TrayEvent::Available(true));
+    }
+
+    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+        tracing::info!("tray icon not shown: {reason:?}");
+        self.offline.store(true, Ordering::Relaxed);
+        self.send(TrayEvent::Available(false));
+        // Keep the service, so the icon comes back with the watcher.
+        true
     }
 }
 

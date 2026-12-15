@@ -24,6 +24,8 @@ pub struct Background {
     tray: Option<Tray>,
     /// What the tray shows, so unchanged states are not sent again.
     tray_state: Option<TrayState>,
+    /// A watcher shows the tray icon, so the window can be brought back.
+    tray_available: bool,
     /// Held while the window is hidden and a session runs.
     hold: Option<gio::ApplicationHoldGuard>,
     /// Private messages or mentions arrived while the window was not active.
@@ -83,9 +85,13 @@ impl App {
     }
 
     /// Whether closing the window keeps the session running: connected or
-    /// waiting to reconnect, with "keep running" on.
+    /// waiting to reconnect, with "keep running" on and a tray icon shown.
     fn runs_in_background(&self) -> bool {
-        self.config.borrow().notifications.keep_running && self.session_alive()
+        close_hides(
+            self.config.borrow().notifications.keep_running,
+            self.session_alive(),
+            self.background.borrow().tray_available,
+        )
     }
 
     /// Connected, or waiting to reconnect.
@@ -187,6 +193,7 @@ impl App {
         let Some(state) = state else {
             background.tray = None;
             background.tray_state = None;
+            background.tray_available = false;
             return;
         };
         if background.tray_state.as_ref() == Some(&state) {
@@ -204,8 +211,11 @@ impl App {
             return;
         }
         let connected = self.retry.borrow().is_none() && self.session_alive();
+        let tray_available = self.background.borrow().tray_available;
         match event {
-            TrayEvent::ToggleWindow if self.window.is_visible() && self.session_alive() => {
+            TrayEvent::ToggleWindow
+                if self.window.is_visible() && can_hide(self.session_alive(), tray_available) =>
+            {
                 self.hide_to_background();
             }
             TrayEvent::ToggleWindow | TrayEvent::Show => self.window.present(),
@@ -222,6 +232,13 @@ impl App {
                 self.window.present();
             }
             TrayEvent::Quit => self.quit(),
+            TrayEvent::Available(available) => {
+                self.background.borrow_mut().tray_available = available;
+                // Nothing else would bring a hidden window back.
+                if !available && !self.window.is_visible() {
+                    self.window.present();
+                }
+            }
         }
     }
 
@@ -238,6 +255,7 @@ impl App {
             let mut background = self.background.borrow_mut();
             background.tray = None;
             background.tray_state = None;
+            background.tray_available = false;
             background.attention = false;
         }
         self.withdraw_where(|_| true);
@@ -415,5 +433,39 @@ impl App {
         for id in ids {
             application.withdraw_notification(&id);
         }
+    }
+}
+
+/// Whether the window may go away while the session runs on: only the tray
+/// icon brings it back.
+fn can_hide(session_alive: bool, tray_available: bool) -> bool {
+    session_alive && tray_available
+}
+
+/// Whether closing the window hides it. Otherwise closing disconnects and
+/// quits.
+fn close_hides(keep_running: bool, session_alive: bool, tray_available: bool) -> bool {
+    keep_running && can_hide(session_alive, tray_available)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_hide, close_hides};
+
+    #[test]
+    fn closing_hides_only_with_a_session_and_a_tray_icon() {
+        assert!(close_hides(true, true, true));
+        // Without a tray icon nothing would bring the window back.
+        assert!(!close_hides(true, true, false));
+        assert!(!close_hides(true, false, true));
+        assert!(!close_hides(false, true, true));
+        assert!(!close_hides(false, false, false));
+    }
+
+    #[test]
+    fn the_tray_hides_the_window_only_while_its_icon_is_shown() {
+        assert!(can_hide(true, true));
+        assert!(!can_hide(true, false));
+        assert!(!can_hide(false, true));
     }
 }
