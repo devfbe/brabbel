@@ -122,8 +122,9 @@ The owner approved both choices.
 
 ### Settings
 
-`[audio]` in `config.toml` gets `input_device` and `output_device`, both
-optional strings. A missing value means system default. Files written by
+`[audio]` in `config.toml` gets `input_device` and `output_device`. Each
+is optional and holds `node` (the `node.name`) and optionally `device`
+(the `device.name`). A missing value means system default. Files written by
 0.1.0 keep loading unchanged.
 
 ## Automatic gain control
