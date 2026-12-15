@@ -31,7 +31,8 @@ delays where they were, so a server that drops clients right after the
 sync is not hit every second; one that lasted longer starts at 1 s. When
 `gio::NetworkMonitor` reports the network as available, the next attempt
 starts at once; so does the "Now" button. "Cancel", the disconnect button
-and closing the window end the wait.
+and replacing the identity end the wait, and so does closing the window
+unless it only hides it to keep running in the background (ADR 0013).
 
 While waiting, the session page stays with a banner that counts down.
 The chat, its private conversations and the last channel tree stay

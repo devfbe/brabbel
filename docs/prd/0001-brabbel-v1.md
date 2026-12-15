@@ -56,7 +56,8 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
 14. **Automatic reconnect** with backoff after a lost connection, restoring
     channel, mute and deafen (ADR 0015).
 15. **Per-user audio settings**: volume, local mute and hidden chat per
-    user, remembered by certificate.
+    user, remembered by certificate, on a user card that also shows the
+    user's comment.
 16. **Desktop notifications**, a tray icon and keep-running when the window
     is closed (ADR 0013).
 17. **A tidier channel tree**: people badges, collapsed empty branches,
@@ -73,7 +74,7 @@ friends, teams or gaming groups, and who want to click "connect" and talk.
   overlay, recording.
 - Server administration: ACL editor, ban list, user registration management,
   channel creation/editing.
-- Avatar pictures (textures) and user comments.
+- Avatar pictures (textures).
 
 ## Anti-goals
 
@@ -96,4 +97,4 @@ The release fails, even if all features work, if:
 
 ## Release scope beyond v1 (not committed)
 
-Whisper targets, avatar pictures and user comments, Flatpak packaging.
+Whisper targets, avatar pictures, Flatpak packaging.

@@ -155,7 +155,7 @@ registered with the official Mumble client, import its certificate:
 
 In the Flatpak the sandbox hides the official client's files, so brabbel
 opens a file chooser titled "Choose the Mumble Settings File" in
-`~/.config/Mumble/Mumble`; select the `Mumble` settings file there. This is
+`~/.config/Mumble/Mumble`; select `mumble_settings.json` there. This is
 a different file from the `.p12` that Import → From a File… takes, which you
 use if you exported the certificate from Mumble instead.
 
@@ -167,7 +167,9 @@ before you confirm.
 
 The tray icon uses the StatusNotifierItem protocol. KDE Plasma shows it out of the
 box. On GNOME it needs the AppIndicator extension, otherwise brabbel runs
-without a tray icon. The
+without a tray icon. Without a tray icon, closing the window disconnects and
+quits as before, even with "Keep running when the window is closed" on, since
+nothing could bring the window back. The
 Flatpak already has the permission
 `--talk-name=org.kde.StatusNotifierWatcher`; if you build your own
 manifest, add it.
@@ -178,6 +180,8 @@ manifest, add it.
 |---|---|
 | `$XDG_CONFIG_HOME/brabbel/config.toml` | saved servers, audio, notification and per-user settings |
 | `$XDG_DATA_HOME/brabbel/identity.pem` | your client certificate and key |
+| `$XDG_DATA_HOME/brabbel/identity.toml` | where the identity came from |
+| `$XDG_DATA_HOME/brabbel/identity-backups/` | replaced identities, with their private keys |
 | `$XDG_DATA_HOME/brabbel/known_servers.toml` | pinned server certificates |
 
 In the Flatpak, `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME` are
