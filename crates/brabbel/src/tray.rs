@@ -74,7 +74,11 @@ fn run_service(
     events: async_channel::Sender<TrayEvent>,
     updates: mpsc::Receiver<TrayState>,
 ) {
-    let handle = match (TrayIcon { state, events }).spawn() {
+    // Flatpak lets the app own only the names it was granted.
+    let spawned = TrayIcon { state, events }
+        .disable_dbus_name(crate::sandboxed())
+        .spawn();
+    let handle = match spawned {
         Ok(handle) => handle,
         Err(error) => {
             tracing::info!("no tray icon: {error}");
