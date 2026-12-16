@@ -66,6 +66,11 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.3" date="2026-12-16">
+      <description>
+        <p>Build fix only; no changes for users.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-16">
       <description>
         <ul>
