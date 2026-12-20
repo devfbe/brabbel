@@ -780,12 +780,12 @@ pub(super) fn markup_label(markup: &str) -> gtk::Label {
         .build();
     // `mumble://` links open here instead of in whichever app the desktop
     // registered for them (ADR 0017).
-    label.connect_activate_link(|_, uri| {
+    label.connect_activate_link(|label, uri| {
         if !crate::mumble_link::is_mumble_link(uri) {
             return glib::Propagation::Proceed;
         }
-        if let Some(app) = gio::Application::default() {
-            app.open(&[gio::File::for_uri(uri)], "");
+        if let Err(err) = label.activate_action(super::OPEN_IN_APP_LINK, Some(&uri.to_variant())) {
+            tracing::warn!("cannot open link: {err}");
         }
         glib::Propagation::Stop
     });

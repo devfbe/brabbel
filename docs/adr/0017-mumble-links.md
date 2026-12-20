@@ -40,6 +40,16 @@ A link's server is matched against the saved servers by host
 - **Already connected to that server:** brabbel only joins the channel.
 - **Connected to another server:** a dialog asks before switching.
 
+Links from outside the app (the desktop handler, the command line, D-Bus)
+also ask before they connect to a saved server ("Connect to Server?") or
+move the user to another channel on the current one ("Join Channel?"):
+with voice activation the microphone is open as soon as the user arrives,
+and the link's author chose where. The dialogs name the server by its
+saved name, not by the link's `title`. Links clicked inside brabbel (chat,
+channel descriptions, comments) skip these two questions; they reach the
+app through a widget action group on the window, which GTK does not export
+over D-Bus, so other programs cannot use it to skip them.
+
 After the connection is up, the channel path is resolved from the root
 by exact name, falling back to a case-insensitive match for links typed
 by hand. A missing channel leaves the user in the server's default

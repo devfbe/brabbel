@@ -97,7 +97,7 @@ fn main() -> glib::ExitCode {
             .map(|file| file.uri().to_string())
             .rfind(|uri| mumble_link::is_mumble_link(uri));
         match uri {
-            Some(uri) => window.open_link(&uri),
+            Some(uri) => window.open_link(&uri, ui::LinkOrigin::External),
             None => tracing::warn!("ignoring files that are not mumble:// links"),
         }
     });

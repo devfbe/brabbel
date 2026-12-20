@@ -21,6 +21,8 @@ mod tree_rows;
 mod user_card;
 mod user_prefs;
 
+pub use links::{LinkOrigin, OPEN_IN_APP_LINK};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -238,6 +240,7 @@ impl App {
             }
         });
         self.window.add_action(&register);
+        self.install_link_actions();
         if let Some(application) = self.window.application() {
             application.set_accels_for_action("win.preferences", &["<Control>comma"]);
         }
