@@ -67,6 +67,14 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.4" date="2026-12-20">
+      <description>
+        <ul>
+          <li>mumble:// links open in brabbel: it connects to the server and joins the linked channel. An unknown server opens a filled-in "Add Server" dialog first, and links from outside brabbel ask before they connect you or switch your channel</li>
+          <li>Opus comes from the system's libopus instead of a copy built into brabbel</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-12-16">
       <description>
         <p>Build fix only; no changes for users.</p>
