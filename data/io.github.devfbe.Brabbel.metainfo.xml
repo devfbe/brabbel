@@ -25,6 +25,7 @@
       <li>Notifications and a tray icon, so a call can go on in the background</li>
       <li>Export and import your identity, including from the official Mumble client</li>
       <li>Server certificates are pinned on first use</li>
+      <li>Opens mumble:// links to servers and channels, and asks before a link from outside connects you</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.devfbe.Brabbel.desktop</launchable>

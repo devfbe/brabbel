@@ -50,7 +50,9 @@ small and looks at home on a modern GNOME desktop.
   brabbel's own chat: it connects to the server and joins the linked
   channel. A server that is not saved yet opens a filled-in "Add Server"
   dialog first, and a link to another server asks before leaving the
-  current one
+  current one. Links from outside brabbel also ask before they connect to a
+  saved server or move you to another channel (see
+  [Opening mumble:// links](#opening-mumble-links))
 - **Per-user audio**: click a user for a card with volume (0–200 %),
   "Mute for me" and "Hide chat messages". The settings are remembered by
   certificate, so they survive a name change; users without a certificate
@@ -182,6 +184,27 @@ use if you exported the certificate from Mumble instead.
 If a server refuses a registered name because the certificate differs,
 brabbel explains it and offers this import. Nothing is sent to a server
 before you confirm.
+
+## Opening mumble:// links
+
+The packages register brabbel for `mumble://` links. If the official Mumble
+client is installed too, the desktop may keep opening links there; make
+brabbel the default with
+
+```sh
+xdg-mime default io.github.devfbe.Brabbel.desktop x-scheme-handler/mumble
+```
+
+A link names a server, optionally a channel path and a user name, for example
+`mumble://alice@example.org:64738/Games/Among%20Us`. A link to a server that is
+not in your list opens "Add Server" filled in from the link; nothing connects
+before you add it. For a saved server, a link from outside brabbel asks
+"Connect to Server?", and on the server you are connected to it asks "Join
+Channel?", because with voice activation your microphone is open as soon as
+you arrive. The questions name the server as it is saved in your list, never
+by the name the link claims. Links clicked in brabbel's own chat, channel
+descriptions and comments connect or move you without asking. The reasoning
+is in [ADR 0017](docs/adr/0017-mumble-links.md).
 
 ## Tray icon
 
