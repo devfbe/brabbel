@@ -461,29 +461,6 @@ fn img_tag(html: &str, mut pos: usize) -> (usize, Option<&str>) {
     }
 }
 
-/// A `mumble://` link to a channel, given its path below the root.
-pub fn channel_link(host: &str, port: u16, path: &[&str]) -> String {
-    let host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let mut link = format!("mumble://{host}:{port}/");
-    for (i, segment) in path.iter().enumerate() {
-        if i > 0 {
-            link.push('/');
-        }
-        for byte in segment.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                link.push(char::from(byte));
-            } else {
-                link.push_str(&format!("%{byte:02X}"));
-            }
-        }
-    }
-    link
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -590,18 +567,5 @@ mod tests {
         assert_eq!(images, [0, 1, 2, 3]);
         // All text stays.
         assert_eq!(kept.len(), 4 + 11);
-    }
-
-    #[test]
-    fn channel_links_are_encoded() {
-        assert_eq!(
-            channel_link("h", 64738, &["socializing", "küche"]),
-            "mumble://h:64738/socializing/k%C3%BCche"
-        );
-        assert_eq!(
-            channel_link("h", 1, &["a b/c?"]),
-            "mumble://h:1/a%20b%2Fc%3F"
-        );
-        assert_eq!(channel_link("::1", 64738, &[]), "mumble://[::1]:64738/");
     }
 }

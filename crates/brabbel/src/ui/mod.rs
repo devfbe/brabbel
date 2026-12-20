@@ -10,6 +10,7 @@ mod devices;
 mod dialogs;
 mod identicon;
 mod identity;
+mod links;
 mod preferences;
 mod push_to_talk;
 mod reconnect;
@@ -119,6 +120,8 @@ pub struct App {
     save_pending: Cell<bool>,
     background: RefCell<background::Background>,
     devices: devices::Devices,
+    /// The channel a `mumble://` link asked for (ADR 0017).
+    pending_join: RefCell<Option<links::PendingJoin>>,
 }
 
 impl App {
@@ -187,6 +190,7 @@ impl App {
                 save_pending: Cell::new(false),
                 background: RefCell::default(),
                 devices: devices::Devices::default(),
+                pending_join: RefCell::new(None),
             }
         });
         this.setup();
@@ -305,7 +309,10 @@ impl App {
 
     fn on_server_action(self: &Rc<Self>, action: ServerAction) {
         match action {
-            ServerAction::Connect(index) => self.connect(index, None),
+            ServerAction::Connect(index) => {
+                self.pending_join.borrow_mut().take();
+                self.connect(index, None);
+            }
             ServerAction::Edit(index) => {
                 let Some(existing) = self.config.borrow().servers.get(index).cloned() else {
                     return;
@@ -618,6 +625,7 @@ impl App {
                     .add_channel_message(None, welcome_text, false);
             }
         }
+        self.finish_pending_join();
         self.update_status();
         self.update_channel_title();
         self.refresh_register_menu();

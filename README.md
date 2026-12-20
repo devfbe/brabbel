@@ -46,6 +46,11 @@ small and looks at home on a modern GNOME desktop.
   and runs of empty channels are folded. A filter switches between "All"
   and "With people", and the ℹ button opens a channel info card with its
   header image, description and links to copy
+- **`mumble://` links** open in brabbel, from the browser, other apps and
+  brabbel's own chat: it connects to the server and joins the linked
+  channel. A server that is not saved yet opens a filled-in "Add Server"
+  dialog first, and a link to another server asks before leaving the
+  current one
 - **Per-user audio**: click a user for a card with volume (0–200 %),
   "Mute for me" and "Hide chat messages". The settings are remembered by
   certificate, so they survive a name change; users without a certificate

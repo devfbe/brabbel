@@ -778,6 +778,17 @@ pub(super) fn markup_label(markup: &str) -> gtk::Label {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         .build();
+    // `mumble://` links open here instead of in whichever app the desktop
+    // registered for them (ADR 0017).
+    label.connect_activate_link(|_, uri| {
+        if !crate::mumble_link::is_mumble_link(uri) {
+            return glib::Propagation::Proceed;
+        }
+        if let Some(app) = gio::Application::default() {
+            app.open(&[gio::File::for_uri(uri)], "");
+        }
+        glib::Propagation::Stop
+    });
     // Pango rejects some markup that is valid HTML, such as unknown
     // colour names; show the text without formatting then.
     if gtk::pango::parse_markup(&rich_text::without_links(markup), '\0').is_ok() {

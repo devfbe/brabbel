@@ -2,6 +2,7 @@
 
 mod html;
 mod image;
+mod mumble_link;
 mod notify;
 mod rich_text;
 mod status_icon;
@@ -42,7 +43,12 @@ fn main() -> glib::ExitCode {
         }
     };
 
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        // `mumble://` links from the desktop file or the command line
+        // (ADR 0017); a running instance receives them over D-Bus.
+        .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
     app.connect_startup(|_| {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(ui::STYLE);
@@ -79,6 +85,22 @@ fn main() -> glib::ExitCode {
     app.add_action(&open_conversation);
 
     let handle = runtime.handle().clone();
+    let ui = ui_app.clone();
+    app.connect_open(move |app, files, _hint| {
+        app.activate();
+        let Some(window) = ui.borrow().upgrade() else {
+            return;
+        };
+        // One link at a time: each would replace the last connection.
+        let uri = files
+            .iter()
+            .map(|file| file.uri().to_string())
+            .rfind(|uri| mumble_link::is_mumble_link(uri));
+        match uri {
+            Some(uri) => window.open_link(&uri),
+            None => tracing::warn!("ignoring files that are not mumble:// links"),
+        }
+    });
     app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
             window.present();

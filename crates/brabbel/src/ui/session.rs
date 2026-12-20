@@ -289,7 +289,7 @@ impl SessionPage {
             Rc::new(move |id, mut info: ChannelInfo, button: &gtk::Button| {
                 let path: Vec<&str> = info.path.iter().map(String::as_str).collect();
                 let (host, port) = &*address.borrow();
-                info.link = channel_info::channel_link(host, *port, &path);
+                info.link = crate::mumble_link::channel_link(host, *port, &path);
                 if let Some((_, old)) = info_card.borrow_mut().take() {
                     old.close();
                 }

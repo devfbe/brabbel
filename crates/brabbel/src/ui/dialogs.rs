@@ -15,12 +15,39 @@ pub fn server_dialog(
     existing: Option<&ServerEntry>,
     on_save: impl Fn(ServerEntry) + 'static,
 ) {
+    let (title, save_label) = if existing.is_some() {
+        ("Edit Server", "Save")
+    } else {
+        ("Add Server", "Add")
+    };
+    server_form(parent, title, save_label, existing, on_save);
+}
+
+/// Shows the add server dialog filled in from a `mumble://` link to a server
+/// that is not saved yet; saving it connects (ADR 0017).
+pub fn server_dialog_for_link(
+    parent: &impl IsA<gtk::Widget>,
+    entry: &ServerEntry,
+    on_save: impl Fn(ServerEntry) + 'static,
+) {
+    server_form(
+        parent,
+        "Add Server",
+        "Add and Connect",
+        Some(entry),
+        on_save,
+    );
+}
+
+fn server_form(
+    parent: &impl IsA<gtk::Widget>,
+    title: &str,
+    save_label: &str,
+    existing: Option<&ServerEntry>,
+    on_save: impl Fn(ServerEntry) + 'static,
+) {
     let dialog = adw::Dialog::builder()
-        .title(if existing.is_some() {
-            "Edit Server"
-        } else {
-            "Add Server"
-        })
+        .title(title)
         .content_width(420)
         .build();
 
@@ -49,7 +76,7 @@ pub fn server_dialog(
 
     let cancel = gtk::Button::with_label("Cancel");
     let save = gtk::Button::builder()
-        .label(if existing.is_some() { "Save" } else { "Add" })
+        .label(save_label)
         .css_classes(["suggested-action"])
         .build();
     let header = adw::HeaderBar::builder()
