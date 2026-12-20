@@ -137,8 +137,10 @@ cargo run --release
 ```
 
 Without Nix you need Rust ≥ 1.92, `pkg-config`, `clang` (for
-bindgen), `cmake` (libopus is built from source) and the development files
-of GTK ≥ 4.16, libadwaita ≥ 1.6 and PipeWire ≥ 0.3.49.
+bindgen) and the development files of GTK ≥ 4.16, libadwaita ≥ 1.6,
+PipeWire ≥ 0.3.49 and libopus (`libopus-dev` on Debian, `opus-devel` on
+Fedora). Without libopus the build falls back to a bundled copy, which needs
+`cmake`.
 
 ### Building the packages
 

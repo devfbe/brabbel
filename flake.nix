@@ -13,13 +13,13 @@
         nativeBuildInputs = with pkgs; [
           pkg-config
           rustPlatform.bindgenHook
-          cmake # bundled libopus
           wrapGAppsHook4
           desktop-file-utils
         ];
         buildInputs = with pkgs; [
           gtk4
           libadwaita
+          libopus
           pipewire
           adwaita-icon-theme
         ];

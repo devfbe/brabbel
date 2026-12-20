@@ -47,8 +47,8 @@ jobs:
         run: |
           apt-get update -q
           apt-get install -y -q --no-install-recommends \
-            ca-certificates curl gcc libc6-dev pkg-config clang libclang-dev cmake dpkg-dev \
-            libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev
+            ca-certificates curl gcc libc6-dev pkg-config clang libclang-dev dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libopus-dev
         env:
           DEBIAN_FRONTEND: noninteractive
       - uses: actions/checkout@v7
@@ -74,8 +74,8 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y -q gcc pkgconf-pkg-config clang-devel cmake rpm-build \
-            gtk4-devel libadwaita-devel pipewire-devel
+          dnf install -y -q gcc pkgconf-pkg-config clang-devel rpm-build \
+            gtk4-devel libadwaita-devel pipewire-devel opus-devel
       - uses: actions/checkout@v7
       - *rustup
       - uses: Swatinem/rust-cache@v2

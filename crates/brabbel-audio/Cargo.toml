@@ -15,7 +15,9 @@ brabbel-session = { version = "0.2.3", path = "../brabbel-session" }
 bytes = "1.12.2"
 crossbeam-channel = "0.5.17"
 nnnoiseless = { version = "0.5.2", default-features = false }
-opus = "0.4.0"
+# opus2 keeps the `opus` API and links the system libopus through pkg-config
+# (ADR 0018); it builds its vendored copy only when none is found.
+opus = { version = "0.4.0", package = "opus2", default-features = false, features = ["backend-libopus"] }
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
 rtrb = "0.4.1"
 thiserror = "2.0.21"
