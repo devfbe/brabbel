@@ -17,7 +17,7 @@ use tokio::time::{sleep, timeout};
 const WAIT: Duration = Duration::from_secs(15);
 
 struct Server {
-    _child: Child,
+    child: Child,
     _dir: tempfile::TempDir,
     port: u16,
 }
@@ -71,7 +71,7 @@ async fn start_server_with(
     }
     let (child, port) = launch(dir.path(), password).await;
     Some(Server {
-        _child: child,
+        child,
         _dir: dir,
         port,
     })
@@ -418,4 +418,52 @@ async fn registering_assigns_a_user_id() {
     })
     .await;
     assert!(user_id > 0);
+}
+
+/// Freezes the server, so that the connection stays open but nothing answers,
+/// and expects the session to end with a timeout. `flood` fills the send
+/// buffer first, so that sending blocks as well.
+async fn expect_timeout_from_frozen_server(flood: bool) {
+    let Some(server) = start_server(None).await else {
+        return;
+    };
+    let (mut session, _) = connect(&server, "alice").await;
+    let pid = server.child.id().unwrap().to_string();
+    let status = std::process::Command::new("kill")
+        .args(["-STOP", &pid])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    if flood {
+        for _ in 0..300 {
+            session.handle.send(Command::SendText {
+                target: TextTarget::Channel(0),
+                html: "x".repeat(100_000),
+            });
+        }
+    }
+
+    // The session allows 30 s of silence.
+    let result = timeout(Duration::from_secs(45), async {
+        loop {
+            match session.events.recv().await {
+                Some(Event::Disconnected(result)) => return result,
+                Some(_) => {}
+                None => panic!("event channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("the silent server went unnoticed");
+    assert!(matches!(result, Err(SessionError::Timeout)), "{result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_server_times_out() {
+    expect_timeout_from_frozen_server(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_server_times_out_with_a_full_send_buffer() {
+    expect_timeout_from_frozen_server(true).await;
 }
