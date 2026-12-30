@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_util::codec::Framed;
@@ -72,13 +72,20 @@ pub(crate) async fn run(
     let mut probe = interval(UDP_PROBE_INTERVAL);
     probe.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
+    // Kept outside the loop: a timeout created inside `select!` would start
+    // afresh whenever another branch, such as the ping timer, completes.
+    let mut last_received = Instant::now();
+
     loop {
         tokio::select! {
-            msg = timeout(READ_TIMEOUT, conn.stream.next()) => match msg {
-                Err(_) => return Err(SessionError::Timeout),
-                Ok(None) => return Err(SessionError::ConnectionLost("server closed the connection".into())),
-                Ok(Some(msg)) => conn.handle_tcp(msg?).await?,
+            msg = conn.stream.next() => match msg {
+                None => return Err(SessionError::ConnectionLost("server closed the connection".into())),
+                Some(msg) => {
+                    last_received = Instant::now();
+                    conn.handle_tcp(msg?).await?;
+                }
             },
+            _ = sleep_until(last_received + READ_TIMEOUT) => return Err(SessionError::Timeout),
             len = recv_udp(conn.udp.as_ref(), &mut conn.udp_buf) => match len {
                 Ok(len) => conn.handle_udp_datagram(len),
                 Err(err) => tracing::debug!("UDP receive failed: {err}"),
@@ -217,9 +224,10 @@ impl Connection {
     }
 
     async fn send(&mut self, msg: impl Into<TcpMessage>) -> Result<(), SessionError> {
-        self.stream
-            .send(msg.into())
+        // A dead peer fills the send buffer; waiting for it blocks the session.
+        timeout(READ_TIMEOUT, self.stream.send(msg.into()))
             .await
+            .map_err(|_| SessionError::Timeout)?
             .map_err(|e| SessionError::ConnectionLost(e.to_string()))
     }
 
