@@ -9,6 +9,7 @@
 mod agc;
 mod backend;
 mod capture;
+mod cue;
 pub mod devices;
 mod engine;
 mod playback;
@@ -16,6 +17,7 @@ mod playback;
 pub use agc::{AGC_FLOOR_MARGIN_DB, AGC_TARGET_DB, Agc, NoiseFloor};
 pub use backend::StreamTargets;
 pub use capture::{CapturePipeline, CaptureSettings, FrameResult, TransmitMode};
+pub use cue::Cue;
 pub use engine::{AudioControls, AudioEngine, AudioError, AudioEvent, AudioMeter};
 pub use playback::{Mixer, TalkingChange};
 
