@@ -39,6 +39,7 @@ use brabbel_session::{
 use gtk::{gio, glib};
 
 use crate::html::to_plain_text;
+use crate::notify::{Presence, presence_change};
 use crate::store::{Config, ServerEntry, Store, UserPrefs};
 use audio_restart::AudioRestart;
 use push_to_talk::{PortalEvent, PushToTalkPortal};
@@ -496,12 +497,15 @@ impl App {
             }
             Event::UserUpdated(user) => self.on_user_updated(user),
             Event::UserRemoved { session, reason } => {
-                let mut conn = self.conn.borrow_mut();
-                let Some(conn) = conn.as_mut() else { return };
+                let mut conn_ref = self.conn.borrow_mut();
+                let Some(conn) = conn_ref.as_mut() else {
+                    return;
+                };
                 let own_channel = conn.own_channel();
                 if let Some(user) = conn.model.remove_user(session) {
                     conn.talking.remove(&session);
                     conn.comment_requests.remove(&session);
+                    let hidden = self.user_prefs.borrow().get(&user).hide_messages;
                     self.user_prefs.borrow_mut().forget_session(session);
                     self.controls.set_user_gain(session, 1.0);
                     if self.session.is_user_card_open(session) {
@@ -518,6 +522,13 @@ impl App {
                             .add_notice(&format!("{} disconnected{suffix}", user.name));
                     }
                     self.session.chat.user_left(session, &user.name);
+                    drop(conn_ref);
+                    if let Some(presence) =
+                        presence_change(Some(user.channel_id), None, own_channel)
+                        && !hidden
+                    {
+                        self.announce_presence(presence, &user.name, user.channel_id);
+                    }
                 }
             }
             Event::TextMessage {
@@ -747,27 +758,23 @@ impl App {
             return;
         }
         let old_channel = previous.map(|p| p.channel_id);
-        if old_channel == Some(user.channel_id) {
-            return;
-        }
-        let joined = Some(user.channel_id) == own_channel;
-        let message = if joined {
-            Some(if old_channel.is_none() {
-                format!("{} connected", user.name)
-            } else {
-                format!("{} joined the channel", user.name)
-            })
-        } else if old_channel.is_some() && old_channel == own_channel {
-            Some(format!("{} left the channel", user.name))
-        } else {
-            None
-        };
         drop(conn_ref);
-        if let Some(message) = message {
-            self.session.chat.add_notice(&message);
-        }
-        if joined && !self.user_prefs.borrow().get(&user).hide_messages {
-            self.notify_join(&user.name, user.channel_id);
+        let (Some(presence), Some(own_channel)) = (
+            presence_change(old_channel, Some(user.channel_id), own_channel),
+            own_channel,
+        ) else {
+            return;
+        };
+        let what = match presence {
+            Presence::Joined if old_channel.is_none() => "connected",
+            Presence::Joined => "joined the channel",
+            Presence::Left => "left the channel",
+        };
+        self.session
+            .chat
+            .add_notice(&format!("{} {what}", user.name));
+        if !self.user_prefs.borrow().get(&user).hide_messages {
+            self.announce_presence(presence, &user.name, own_channel);
         }
     }
 

@@ -65,13 +65,14 @@ fn notifications_page(app: &Rc<App>) -> adw::PreferencesPage {
     let notify = adw::PreferencesGroup::builder()
         .title("Notifications")
         .build();
-    let rows: [(&str, Setting); 5] = [
+    let rows: [(&str, Setting); 6] = [
         ("Notify on private messages", |s| &mut s.private_messages),
         ("Notify when someone mentions me", |s| &mut s.mentions),
         ("Notify on every channel message", |s| {
             &mut s.channel_messages
         }),
         ("Notify when someone joins my channel", |s| &mut s.joins),
+        ("Notify when someone leaves my channel", |s| &mut s.leaves),
         ("Only while the window is not focused", |s| {
             &mut s.only_unfocused
         }),
@@ -79,8 +80,17 @@ fn notifications_page(app: &Rc<App>) -> adw::PreferencesPage {
     for (title, setting) in rows {
         notify.add(&setting_row(app, title, "", setting));
     }
+    let sounds = adw::PreferencesGroup::builder().title("Sounds").build();
+    sounds.add(&setting_row(
+        app,
+        "Play a sound when someone joins or leaves my channel",
+        "Two notes going up or down, also while the window is focused. \
+         Silent while you are deafened.",
+        |s| &mut s.channel_sounds,
+    ));
     page.add(&background);
     page.add(&notify);
+    page.add(&sounds);
     page
 }
 

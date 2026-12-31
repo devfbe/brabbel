@@ -101,7 +101,10 @@ pub struct NotificationSettings {
     pub mentions: bool,
     pub channel_messages: bool,
     pub joins: bool,
+    pub leaves: bool,
     pub only_unfocused: bool,
+    /// Play a sound when someone joins or leaves the own channel.
+    pub channel_sounds: bool,
 }
 
 impl Default for NotificationSettings {
@@ -112,7 +115,9 @@ impl Default for NotificationSettings {
             mentions: true,
             channel_messages: false,
             joins: false,
+            leaves: false,
             only_unfocused: true,
+            channel_sounds: true,
         }
     }
 }
@@ -545,7 +550,9 @@ mod tests {
                 mentions: false,
                 channel_messages: true,
                 joins: true,
+                leaves: true,
                 only_unfocused: false,
+                channel_sounds: false,
             },
             tree_filter: TreeFilter::WithPeople,
             user_prefs: BTreeMap::from([(
@@ -575,6 +582,8 @@ mod tests {
         assert_eq!(config.notifications, NotificationSettings::default());
         assert!(config.notifications.keep_running);
         assert!(!config.notifications.joins);
+        assert!(!config.notifications.leaves);
+        assert!(config.notifications.channel_sounds);
         assert_eq!(config.tree_filter, TreeFilter::All);
         assert!(config.user_prefs.is_empty());
     }

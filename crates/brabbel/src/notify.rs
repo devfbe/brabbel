@@ -16,8 +16,27 @@ pub enum NotifyKind {
     Mention,
     Channel,
     Join,
+    Leave,
     /// A kick, a ban or a reconnect that was given up.
     SessionEnded,
+}
+
+/// Someone else entering or leaving the own channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Joined,
+    Left,
+}
+
+/// What a user's move from `old` to `new` means for the own channel; `old`
+/// is `None` for a user who just connected and `new` for one who is gone.
+pub fn presence_change(old: Option<u32>, new: Option<u32>, own: Option<u32>) -> Option<Presence> {
+    let own = Some(own?);
+    match (old == own, new == own) {
+        (false, true) => Some(Presence::Joined),
+        (true, false) => Some(Presence::Left),
+        _ => None,
+    }
 }
 
 /// Whether `kind` is to be notified with these settings, given whether the
@@ -33,6 +52,7 @@ pub fn should_notify(
         NotifyKind::Mention => settings.mentions,
         NotifyKind::Channel => settings.channel_messages,
         NotifyKind::Join => settings.joins,
+        NotifyKind::Leave => settings.leaves,
     };
     enabled && !(settings.only_unfocused && window_active)
 }
@@ -229,9 +249,9 @@ pub fn mentions(text: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        NotifyKind, body_for_server, conversation_id, escapes_bodies, mentions, notification_body,
-        notifies_message, parse_target, session_end_text, should_notify, target_param,
-        uses_freedesktop_backend,
+        NotifyKind, Presence, body_for_server, conversation_id, escapes_bodies, mentions,
+        notification_body, notifies_message, parse_target, presence_change, session_end_text,
+        should_notify, target_param, uses_freedesktop_backend,
     };
     use crate::store::NotificationSettings;
     use brabbel_session::{SessionError, TextTarget};
@@ -304,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn presence_is_about_the_own_channel() {
+        let own = Some(5);
+        assert_eq!(presence_change(Some(1), own, own), Some(Presence::Joined));
+        assert_eq!(presence_change(None, own, own), Some(Presence::Joined));
+        assert_eq!(presence_change(own, Some(1), own), Some(Presence::Left));
+        assert_eq!(presence_change(own, None, own), Some(Presence::Left));
+        // Updates that do not move the user, and moves elsewhere.
+        assert_eq!(presence_change(own, own, own), None);
+        assert_eq!(presence_change(Some(1), Some(2), own), None);
+        assert_eq!(presence_change(None, Some(1), own), None);
+        assert_eq!(presence_change(Some(1), None, own), None);
+        // The own channel is not known yet.
+        assert_eq!(presence_change(Some(1), None, None), None);
+        assert_eq!(presence_change(None, Some(1), None), None);
+    }
+
+    #[test]
     fn session_end_texts() {
         let kick = |by: Option<&str>, reason: Option<&str>, ban| SessionError::Kicked {
             by: by.map(Into::into),
@@ -332,7 +369,7 @@ mod tests {
             assert!(should_notify(&settings, false, kind));
             assert!(!should_notify(&settings, true, kind));
         }
-        for kind in [NotifyKind::Channel, NotifyKind::Join] {
+        for kind in [NotifyKind::Channel, NotifyKind::Join, NotifyKind::Leave] {
             assert!(!should_notify(&settings, false, kind));
             assert!(!should_notify(&settings, true, kind));
         }
@@ -346,7 +383,9 @@ mod tests {
             mentions: false,
             channel_messages: false,
             joins: false,
+            leaves: false,
             only_unfocused: true,
+            channel_sounds: false,
         };
         assert!(should_notify(&settings, true, NotifyKind::SessionEnded));
         assert!(should_notify(&settings, false, NotifyKind::SessionEnded));
@@ -359,6 +398,7 @@ mod tests {
         let settings = NotificationSettings {
             channel_messages: true,
             joins: true,
+            leaves: true,
             only_unfocused: false,
             ..NotificationSettings::default()
         };
@@ -367,6 +407,7 @@ mod tests {
             NotifyKind::Mention,
             NotifyKind::Channel,
             NotifyKind::Join,
+            NotifyKind::Leave,
         ] {
             assert!(should_notify(&settings, true, kind));
             assert!(should_notify(&settings, false, kind));

@@ -22,6 +22,7 @@
       <li>Text chat in channels and private conversations, with formatting and pictures</li>
       <li>Per-user volume, local mute and hidden chat</li>
       <li>Automatic reconnect</li>
+      <li>A short sound when someone joins or leaves your channel</li>
       <li>Notifications and a tray icon, so a call can go on in the background</li>
       <li>Export and import your identity, including from the official Mumble client</li>
       <li>Server certificates are pinned on first use</li>
