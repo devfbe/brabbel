@@ -68,6 +68,15 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.3.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Two marimba notes tell you when someone joins (going up) or leaves (going down) your channel. They play on the output device you chose and can be turned off in Preferences → Notifications</li>
+          <li>New optional notification when someone leaves your channel</li>
+          <li>A connection that dies silently, for example when the Wi-Fi drops, is noticed after 30 seconds, and brabbel reconnects by itself</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-20">
       <description>
         <ul>

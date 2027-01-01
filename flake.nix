@@ -27,7 +27,7 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "brabbel";
-          version = "0.2.4";
+          version = "0.3.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           inherit nativeBuildInputs buildInputs;
