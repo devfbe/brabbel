@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use brabbel_session::IncomingAudio;
 use bytes::Bytes;
 
-use crate::{FRAME, SAMPLE_RATE};
+use crate::cue::CuePlayer;
+use crate::{Cue, FRAME, SAMPLE_RATE};
 
 /// Packets buffered before playout starts (2 × 20 ms).
 const PREBUFFER_PACKETS: usize = 2;
@@ -231,11 +232,12 @@ pub struct TalkingChange {
     pub talking: bool,
 }
 
-/// Mixes all speakers into one stream.
+/// Mixes all speakers and the cues into one stream.
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
     /// Local per-user gain by session; outlives the speaker entries.
     gains: HashMap<u32, f32>,
+    cues: CuePlayer,
     scratch: Vec<f32>,
 }
 
@@ -250,6 +252,7 @@ impl Mixer {
         Self {
             speakers: HashMap::new(),
             gains: HashMap::new(),
+            cues: CuePlayer::new(),
             scratch: vec![0.0; MAX_PACKET_SAMPLES],
         }
     }
@@ -262,6 +265,11 @@ impl Mixer {
     /// Replaces all local gains.
     pub fn replace_gains(&mut self, gains: &HashMap<u32, f32>) {
         self.gains.clone_from(gains);
+    }
+
+    /// Plays `cue` over the speakers, unless another one is still sounding.
+    pub fn play_cue(&mut self, cue: Cue) {
+        self.cues.play(cue);
     }
 
     pub fn push(&mut self, audio: IncomingAudio) {
@@ -290,6 +298,7 @@ impl Mixer {
             }
         }
         self.speakers.clear();
+        self.cues.stop();
     }
 
     /// Produces the next 10 ms of mixed audio and appends talking changes.
@@ -314,6 +323,7 @@ impl Mixer {
             }
             false
         });
+        self.cues.mix_into(out);
         for sample in out.iter_mut() {
             *sample = soft_clip(*sample);
         }
@@ -401,6 +411,20 @@ mod tests {
             ]
         );
         assert!(samples[25 * FRAME..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn a_cue_is_mixed_without_counting_as_talking() {
+        let mut mixer = Mixer::new();
+        mixer.play_cue(Cue::Joined);
+        let (samples, changes) = run(&mut mixer, 100);
+        assert!(samples.iter().any(|s| s.abs() > 0.1));
+        assert!(changes.is_empty());
+
+        mixer.play_cue(Cue::Left);
+        mixer.clear(&mut Vec::new());
+        let (samples, _) = run(&mut mixer, 100);
+        assert!(samples.iter().all(|&s| s == 0.0));
     }
 
     #[test]

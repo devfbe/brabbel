@@ -1,7 +1,7 @@
 //! Wires the capture pipeline and the mixer to PipeWire and a session.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::backend::{self, BackendCommand, BackendParts, BackendStats, StreamTargets};
 use crate::devices::DeviceKind;
 use crate::{
-    CapturePipeline, CaptureSettings, FRAME, Mixer, SAMPLE_RATE, TalkingChange, TransmitMode,
+    CapturePipeline, CaptureSettings, Cue, FRAME, Mixer, SAMPLE_RATE, TalkingChange, TransmitMode,
 };
 
 const CAPTURE_CAPACITY: usize = SAMPLE_RATE as usize; // 1 s
@@ -22,6 +22,10 @@ const PLAYBACK_CAPACITY: usize = SAMPLE_RATE as usize / 2; // 0.5 s
 const INITIAL_PLAYBACK_FILL: usize = 3 * FRAME;
 const MAX_PLAYBACK_FILL: usize = 12 * FRAME;
 const WORKER_PERIOD: Duration = Duration::from_millis(2);
+
+const CUE_NONE: u8 = 0;
+const CUE_JOINED: u8 = 1;
+const CUE_LEFT: u8 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
@@ -47,6 +51,8 @@ pub struct AudioControls {
     agc_max_gain_db: AtomicU32,
     user_gains: Mutex<HashMap<u32, f32>>,
     gains_generation: AtomicU64,
+    /// The cue to play next, see `CUE_*`.
+    cue: AtomicU8,
 }
 
 impl Default for AudioControls {
@@ -64,6 +70,7 @@ impl Default for AudioControls {
             agc_max_gain_db: AtomicU32::new(defaults.agc_max_gain_db.to_bits()),
             user_gains: Mutex::new(HashMap::new()),
             gains_generation: AtomicU64::new(0),
+            cue: AtomicU8::new(CUE_NONE),
         }
     }
 }
@@ -129,6 +136,25 @@ impl AudioControls {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.gains_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Plays `cue` on the output device; silent while deafened or without a
+    /// running engine.
+    pub fn play_cue(&self, cue: Cue) {
+        let cue = match cue {
+            Cue::Joined => CUE_JOINED,
+            Cue::Left => CUE_LEFT,
+        };
+        self.cue.store(cue, Ordering::Relaxed);
+    }
+
+    /// The cue requested since the last call.
+    fn take_cue(&self) -> Option<Cue> {
+        match self.cue.swap(CUE_NONE, Ordering::Relaxed) {
+            CUE_JOINED => Some(Cue::Joined),
+            CUE_LEFT => Some(Cue::Left),
+            _ => None,
+        }
     }
 
     fn capture_settings(&self) -> CaptureSettings {
@@ -243,6 +269,8 @@ impl AudioEngine {
             }
         }
 
+        // Requested while no engine ran, so it is out of date.
+        controls.take_cue();
         let pipeline = CapturePipeline::new()?;
         let meter = Arc::new(AudioMeter::default());
         let stop = Arc::new(AtomicBool::new(false));
@@ -381,6 +409,11 @@ impl Worker {
                 self.mixer.clear(changes);
             }
         }
+        if let Some(cue) = self.controls.take_cue()
+            && !deafened
+        {
+            self.mixer.play_cue(cue);
+        }
         let generation = self.controls.gains_generation.load(Ordering::Acquire);
         if generation != self.seen_gains_generation {
             // A busy lock is retried next frame.
@@ -422,6 +455,16 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cue_is_taken_once() {
+        let controls = AudioControls::default();
+        assert_eq!(controls.take_cue(), None);
+        controls.play_cue(Cue::Joined);
+        controls.play_cue(Cue::Left);
+        assert_eq!(controls.take_cue(), Some(Cue::Left));
+        assert_eq!(controls.take_cue(), None);
+    }
 
     #[test]
     fn agc_max_gain_is_clamped() {

@@ -62,9 +62,13 @@ small and looks at home on a modern GNOME desktop.
   restores mute and deafen. It stops on errors that retrying cannot fix,
   such as a wrong password or a ban
 - **Notifications** for private messages and mentions by default, optional
-  for every channel message and for joins, by default only while the window
-  is not focused; a **tray icon** and **keep running when the window is
-  closed** keep a call going in the background
+  for every channel message and for people joining or leaving your channel,
+  by default only while the window is not focused; a **tray icon** and
+  **keep running when the window is closed** keep a call going in the
+  background
+- **Join and leave sounds**: two marimba notes going up when someone enters
+  your channel and down when someone leaves; can be turned off in
+  Preferences → Notifications
 - **Chat** in the current channel and **private conversations** with
   single users, each in its own tab
 - **Formatting and pictures** like the official client: received messages

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use brabbel_audio::Cue;
 use brabbel_session::{SessionError, TextTarget};
 use gtk::{gio, glib};
 
@@ -12,9 +13,9 @@ use super::session::SessionAction;
 use super::{App, channel_name};
 use crate::html::to_plain_text;
 use crate::notify::{
-    NotifyKind, body_for_server, conversation_id, escapes_bodies, mentions, notification_body,
-    notifies_message, parse_target, session_end_text, should_notify, target_param,
-    uses_freedesktop_backend,
+    NotifyKind, Presence, body_for_server, conversation_id, escapes_bodies, mentions,
+    notification_body, notifies_message, parse_target, session_end_text, should_notify,
+    target_param, uses_freedesktop_backend,
 };
 use crate::tray::{Tray, TrayEvent, TrayState};
 
@@ -387,12 +388,20 @@ impl App {
         );
     }
 
-    /// Notifies that `name` joined the own channel, if the settings ask for it.
-    pub(super) fn notify_join(&self, name: &str, channel_id: u32) {
+    /// Plays the sound for someone entering or leaving the own channel and
+    /// notifies about it, as far as the settings ask for either.
+    pub(super) fn announce_presence(&self, presence: Presence, name: &str, channel_id: u32) {
+        let (cue, kind, verb) = match presence {
+            Presence::Joined => (Cue::Joined, NotifyKind::Join, "joined"),
+            Presence::Left => (Cue::Left, NotifyKind::Leave, "left"),
+        };
+        if self.config.borrow().notifications.channel_sounds {
+            self.controls.play_cue(cue);
+        }
         if !should_notify(
             &self.config.borrow().notifications,
             self.window.is_active(),
-            NotifyKind::Join,
+            kind,
         ) {
             return;
         }
@@ -406,8 +415,8 @@ impl App {
                 .unwrap_or_default()
         };
         self.send_notification(
-            &format!("join-{channel_id}"),
-            &format!("{name} joined {channel}"),
+            &format!("presence-{channel_id}"),
+            &format!("{name} {verb} {channel}"),
             "",
             Some(TextTarget::Channel(channel_id)),
         );
