@@ -65,7 +65,8 @@ struct Conversation {
     detached: Cell<bool>,
     page: adw::TabPage,
     list: gtk::ListBox,
-    scroll: gtk::ScrolledWindow,
+    /// Keeps the newest message in view; off while the user reads older ones.
+    follow: Rc<Cell<bool>>,
 }
 
 pub struct ChatView {
@@ -303,6 +304,7 @@ impl ChatView {
             .vexpand(true)
             .child(&clamp)
             .build();
+        let follow = follow_bottom(&scroll.vadjustment());
         let page = self.tabs.append(&scroll);
         page.set_title(name);
         page.set_icon(Some(&gio::ThemedIcon::new(icon)));
@@ -311,7 +313,7 @@ impl ChatView {
             detached: Cell::new(false),
             page,
             list,
-            scroll,
+            follow,
         });
         self.conversations.borrow_mut().push(conversation.clone());
         conversation
@@ -494,17 +496,12 @@ impl ChatView {
     }
 
     fn append(&self, conversation: &Conversation, sender: Option<&str>, html: &str, own: bool) {
-        let adjustment = conversation.scroll.vadjustment();
-        let at_bottom = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 8.0;
+        if own {
+            conversation.follow.set(true);
+        }
         conversation.list.append(&message_row(sender, html, own));
         if self.selected().is_none_or(|s| s.page != conversation.page) && !own {
             conversation.page.set_needs_attention(true);
-        }
-        if at_bottom || own {
-            // Keep the newest message in view once GTK has measured the row.
-            glib::idle_add_local_once(move || {
-                adjustment.set_value(adjustment.upper() - adjustment.page_size());
-            });
         }
     }
 
@@ -768,6 +765,32 @@ fn message_row(sender: Option<&str>, html: &str, own: bool) -> gtk::ListBoxRow {
         .activatable(false)
         .focusable(false)
         .build()
+}
+
+/// Keeps a scrolled view at its bottom when its content grows or the view
+/// shrinks, until the user scrolls up. The returned flag tells whether it
+/// does.
+fn follow_bottom(adjustment: &gtk::Adjustment) -> Rc<Cell<bool>> {
+    let follow = Rc::new(Cell::new(true));
+    let bottom = |a: &gtk::Adjustment| a.upper() - a.page_size();
+    adjustment.connect_value_changed({
+        let follow = follow.clone();
+        move |a| follow.set(a.value() >= bottom(a) - 8.0)
+    });
+    // Emitted while GTK lays out the new size. Scrolling has to wait until
+    // that is done, or the view keeps its old position until the next layout.
+    adjustment.connect_changed({
+        let follow = follow.clone();
+        move |a| {
+            let (a, follow) = (a.clone(), follow.clone());
+            glib::idle_add_local_once(move || {
+                if follow.get() {
+                    a.set_value(bottom(&a));
+                }
+            });
+        }
+    });
+    follow
 }
 
 /// A wrapping, selectable label for a [`Block::Markup`].
