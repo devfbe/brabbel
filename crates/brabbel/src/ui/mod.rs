@@ -164,8 +164,10 @@ impl App {
                 .title("brabbel")
                 .default_width(1000)
                 .default_height(680)
-                .width_request(360)
-                .height_request(400)
+                // Tiling compositors ignore the minimum size and cut off what
+                // does not fit, the message entry first, so keep it small.
+                .width_request(280)
+                .height_request(210)
                 .content(&toasts)
                 .build();
             let breakpoint = adw::Breakpoint::new(
