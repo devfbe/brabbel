@@ -68,6 +68,14 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.3.1" date="2027-01-01">
+      <description>
+        <ul>
+          <li>The message entry stays visible when the window gets small, down to 280 × 210 pixels</li>
+          <li>The chat keeps showing the newest message again, unless you have scrolled up</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2027-01-01">
       <description>
         <ul>
